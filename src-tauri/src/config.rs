@@ -1,0 +1,122 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+pub const DEFAULT_REDIRECT_PORT: u16 = 43821;
+pub const DEFAULT_DEVICE_NAME: &str = "Featherplay";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub client_id: String,
+    #[serde(default = "default_port")]
+    pub redirect_port: u16,
+    #[serde(default = "default_device_name")]
+    pub device_name: String,
+    #[serde(default = "default_volume")]
+    pub volume_percent: u8,
+}
+
+fn default_port() -> u16 {
+    DEFAULT_REDIRECT_PORT
+}
+
+fn default_device_name() -> String {
+    DEFAULT_DEVICE_NAME.to_string()
+}
+
+fn default_volume() -> u8 {
+    80
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            redirect_port: DEFAULT_REDIRECT_PORT,
+            device_name: DEFAULT_DEVICE_NAME.to_string(),
+            volume_percent: 80,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn redirect_uri(&self) -> String {
+        format!("http://127.0.0.1:{}/callback", self.redirect_port)
+    }
+
+    pub fn has_client_id(&self) -> bool {
+        let trimmed = self.client_id.trim();
+        !trimmed.is_empty() && trimmed != "your_spotify_client_id_here"
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub settings_file: PathBuf,
+    pub auth_file: PathBuf,
+    pub cache_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn init() -> Result<Self, String> {
+        let base = dirs::data_local_dir()
+            .ok_or_else(|| "Could not resolve %LOCALAPPDATA% directory".to_string())?;
+        let root = base.join("Featherplay");
+        let cache_dir = root.join("cache");
+
+        fs::create_dir_all(&root).map_err(|e| format!("Failed creating data dir: {e}"))?;
+        fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed creating cache dir: {e}"))?;
+
+        Ok(Self {
+            settings_file: root.join("settings.json"),
+            auth_file: root.join("auth.json"),
+            root,
+            cache_dir,
+        })
+    }
+
+    pub fn load_settings(&self) -> AppSettings {
+        // Load .env if present (safe no-op if missing)
+        let _ = dotenvy::dotenv();
+
+        let mut settings = fs::read_to_string(&self.settings_file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+            .unwrap_or_default();
+
+        // Environment / .env values fill in if settings.json doesn't have a client_id yet
+        if !settings.has_client_id() {
+            if let Ok(env_id) = std::env::var("SPOTIFY_CLIENT_ID") {
+                let trimmed = env_id.trim().to_string();
+                if !trimmed.is_empty() && trimmed != "your_spotify_client_id_here" {
+                    settings.client_id = trimmed;
+                }
+            }
+        }
+
+        if let Ok(env_port) = std::env::var("SPOTIFY_REDIRECT_PORT") {
+            if let Ok(port) = env_port.trim().parse::<u16>() {
+                if port >= 1024 {
+                    settings.redirect_port = port;
+                }
+            }
+        }
+
+        if let Ok(env_name) = std::env::var("FEATHERPLAY_DEVICE_NAME") {
+            let trimmed = env_name.trim();
+            if !trimmed.is_empty() {
+                settings.device_name = trimmed.to_string();
+            }
+        }
+
+        settings
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(settings)
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        fs::write(&self.settings_file, json)
+            .map_err(|e| format!("Failed to write settings.json: {e}"))
+    }
+}

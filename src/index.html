@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Featherplay</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Auth / Setup Overlay -->
+    <section id="auth-screen" class="auth-screen hidden">
+      <div class="auth-card">
+        <div class="brand-lockup">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+              <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.86-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+            </svg>
+          </div>
+          <div>
+            <h1>Featherplay</h1>
+            <p class="subtitle">Lightweight native Windows Spotify client</p>
+          </div>
+        </div>
+
+        <div class="setup-steps">
+          <h2>Connect your personal Spotify Developer App</h2>
+          <ol>
+            <li>
+              Open the <strong>Spotify Developer Dashboard</strong>
+              (<code>developer.spotify.com/dashboard</code>) and create an app.
+            </li>
+            <li>
+              Add this exact <strong>Redirect URI</strong> (Spotify requires
+              <code>127.0.0.1</code>, not <code>localhost</code>):
+              <div class="copy-row">
+                <code id="setup-redirect-uri">http://127.0.0.1:43821/callback</code>
+                <button id="btn-copy-redirect" class="btn btn-ghost btn-sm" type="button">Copy</button>
+              </div>
+            </li>
+            <li>
+              Enable <strong>Web API</strong> &amp; <strong>Web Playback SDK</strong>, then paste your
+              <strong>Client ID</strong> below (stored locally, never committed).
+            </li>
+          </ol>
+        </div>
+
+        <form id="setup-form" class="setup-form">
+          <label for="input-client-id">Spotify Client ID</label>
+          <input
+            id="input-client-id"
+            type="text"
+            placeholder="e.g. 4f8c2b1a9e7d..."
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+
+          <div class="form-row-2">
+            <div>
+              <label for="input-device-name">Connect Device Name</label>
+              <input id="input-device-name" type="text" value="Featherplay" />
+            </div>
+            <div>
+              <label for="input-redirect-port">Callback Port</label>
+              <input id="input-redirect-port" type="number" min="1024" max="65535" value="43821" />
+            </div>
+          </div>
+
+          <div class="auth-actions">
+            <button id="btn-login-submit" class="btn btn-primary" type="submit">
+              Sign in with Spotify (PKCE)
+            </button>
+          </div>
+          <p id="auth-status-text" class="auth-status"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- Main App Shell -->
+    <div id="app-shell" class="app-shell hidden">
+      <div class="workspace">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+          <div class="sidebar-header">
+            <div class="sidebar-brand">
+              <span class="brand-dot"></span>
+              <span class="brand-name">Featherplay</span>
+            </div>
+            <div class="sidebar-header-actions">
+              <button
+                id="btn-refresh-library"
+                class="icon-btn"
+                data-tooltip="Refresh library"
+                aria-label="Refresh library"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <polyline points="21 3 21 9 15 9" />
+                </svg>
+              </button>
+              <button
+                id="btn-open-settings"
+                class="icon-btn"
+                data-tooltip="App settings"
+                aria-label="App settings"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <nav class="sidebar-nav">
+            <button id="nav-search" class="nav-item" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <span>Search Catalog</span>
+            </button>
+            <button id="nav-liked" class="nav-item" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              </svg>
+              <span>Liked Songs</span>
+            </button>
+          </nav>
+
+          <div class="sidebar-filter">
+            <input
+              id="input-playlist-filter"
+              type="search"
+              placeholder="Filter playlists..."
+              autocomplete="off"
+            />
+          </div>
+
+          <div id="playlist-list" class="playlist-list" role="list"></div>
+
+          <div class="sidebar-footer">
+            <div class="user-pill">
+              <div id="user-avatar" class="user-avatar"></div>
+              <div class="user-meta">
+                <span id="user-name" class="user-name">User</span>
+                <span id="user-tier" class="user-tier">Premium</span>
+              </div>
+            </div>
+            <button
+              id="btn-logout"
+              class="icon-btn"
+              data-tooltip="Sign out"
+              aria-label="Sign out"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Main View -->
+        <main class="main-view">
+          <!-- Playlist / Liked Songs View -->
+          <div id="playlist-view" class="view-pane">
+            <header class="playlist-hero">
+              <div id="hero-cover" class="hero-cover"></div>
+              <div class="hero-meta">
+                <div class="hero-label-row">
+                  <span id="hero-type" class="hero-type">PLAYLIST</span>
+                  <span id="shuffle-badge" class="shuffle-badge hidden">Locally Shuffled</span>
+                </div>
+                <h1 id="hero-title" class="hero-title">Select a playlist</h1>
+                <p id="hero-subtitle" class="hero-subtitle"></p>
+              </div>
+            </header>
+
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <button
+                  id="btn-play-playlist"
+                  class="btn btn-primary btn-play-hero"
+                  data-tooltip="Play playlist"
+                >
+                  <svg id="hero-icon-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                    <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.86-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+                  </svg>
+                  <svg id="hero-icon-pause" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                    <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
+                  </svg>
+                  <span id="hero-play-label">Play</span>
+                </button>
+
+                <button
+                  id="btn-hero-shuffle"
+                  class="icon-btn icon-btn-lg shuffle-toggle-btn"
+                  data-tooltip="Enable Shuffle"
+                  aria-label="Toggle playback shuffle"
+                  aria-pressed="false"
+                >
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="16 3 21 3 21 8" />
+                    <line x1="4" y1="20" x2="21" y2="3" />
+                    <polyline points="21 16 21 21 16 21" />
+                    <line x1="15" y1="15" x2="21" y2="21" />
+                    <line x1="4" y1="4" x2="9" y2="9" />
+                  </svg>
+                </button>
+
+                <button
+                  id="btn-refresh-tracks"
+                  class="icon-btn icon-btn-lg"
+                  data-tooltip="Sync playlist from Spotify"
+                  aria-label="Sync playlist"
+                >
+                  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <polyline points="21 3 21 9 15 9" />
+                  </svg>
+                </button>
+
+                <button
+                  id="btn-shuffle-local"
+                  class="icon-btn icon-btn-lg shuffle-toggle-btn"
+                  data-tooltip="Randomise playlist order"
+                  aria-label="Randomise playlist order"
+                >
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13.6 4.2 L20.4 8.4 L21.0 15.2 L10.4 19.8 L3.6 15.6 L3.0 8.8 Z" />
+                    <path d="M3.0 8.8 L9.8 13.0 L20.4 8.4" />
+                    <line x1="9.8" y1="13.0" x2="10.4" y2="19.8" />
+                    <circle cx="8.1" cy="8.7" r="1.0" fill="currentColor" stroke="none" />
+                    <circle cx="11.7" cy="8.6" r="1.0" fill="currentColor" stroke="none" />
+                    <circle cx="15.3" cy="8.5" r="1.0" fill="currentColor" stroke="none" />
+                    <circle cx="6.7" cy="14.3" r="1.05" fill="currentColor" stroke="none" />
+                    <circle cx="13.3" cy="15.0" r="1.05" fill="currentColor" stroke="none" />
+                    <circle cx="17.5" cy="13.2" r="1.05" fill="currentColor" stroke="none" />
+                  </svg>
+                </button>
+
+                <button
+                  id="btn-restore-order"
+                  class="btn btn-ghost hidden"
+                  data-tooltip="Restore original playlist order"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="1 4 1 10 7 10" />
+                    <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+                  </svg>
+                  <span>Restore Original Order</span>
+                </button>
+              </div>
+
+              <div class="toolbar-right">
+                <div class="sort-dropdown">
+                  <button
+                    id="btn-sort-menu"
+                    class="sort-trigger"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                  >
+                    <span id="sort-trigger-label">Custom order</span>
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                      <line x1="3" y1="6" x2="21" y2="6" />
+                      <line x1="3" y1="12" x2="15" y2="12" />
+                      <line x1="3" y1="18" x2="10" y2="18" />
+                    </svg>
+                  </button>
+
+                  <div id="sort-popover" class="sort-popover hidden" role="menu">
+                    <div class="sort-section-label">Sort by</div>
+                    <button class="sort-option" type="button" data-sort="custom">
+                      <span>Custom order</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-sort="title">
+                      <span>Title</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-sort="artist">
+                      <span>Artist</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-sort="album">
+                      <span>Album</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-sort="added_at">
+                      <span>Recently added</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-sort="release_date">
+                      <span>Release date</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-sort="duration">
+                      <span>Duration</span>
+                      <span class="sort-indicator"></span>
+                    </button>
+
+                    <div class="sort-divider"></div>
+                    <div class="sort-section-label">View as</div>
+                    <button class="sort-option" type="button" data-view-mode="compact">
+                      <span class="view-option-label">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                          <line x1="3" y1="6" x2="21" y2="6" />
+                          <line x1="3" y1="12" x2="21" y2="12" />
+                          <line x1="3" y1="18" x2="21" y2="18" />
+                        </svg>
+                        Compact
+                      </span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                    <button class="sort-option" type="button" data-view-mode="list">
+                      <span class="view-option-label">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                          <line x1="8" y1="6" x2="21" y2="6" />
+                          <line x1="8" y1="12" x2="21" y2="12" />
+                          <line x1="8" y1="18" x2="21" y2="18" />
+                          <circle cx="4" cy="6" r="1" fill="currentColor" />
+                          <circle cx="4" cy="12" r="1" fill="currentColor" />
+                          <circle cx="4" cy="18" r="1" fill="currentColor" />
+                        </svg>
+                        List
+                      </span>
+                      <span class="sort-indicator"></span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="local-search-box">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                  <input
+                    id="input-track-filter"
+                    type="search"
+                    placeholder="Instant filter (Ctrl+F)..."
+                    autocomplete="off"
+                  />
+                  <span id="filter-count" class="filter-count"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="track-table-wrap">
+              <div class="track-header">
+                <span class="col-num">#</span>
+                <button class="col-sort-btn col-title" type="button" data-col-sort="title">Title</button>
+                <button class="col-sort-btn col-album" type="button" data-col-sort="album">Album</button>
+                <button class="col-sort-btn col-date" type="button" data-col-sort="added_at">Date added</button>
+                <button class="col-sort-btn col-dur" type="button" data-col-sort="duration">Time</button>
+              </div>
+              <div id="track-list" class="track-list"></div>
+            </div>
+          </div>
+
+          <!-- Spotify Catalog Search View (Personal-tier 10/page with offset pagination) -->
+          <div id="search-view" class="view-pane hidden">
+            <div class="catalog-search-header">
+              <h1>Search Spotify</h1>
+              <form id="catalog-search-form" class="catalog-search-form">
+                <input
+                  id="input-catalog-search"
+                  type="search"
+                  placeholder="Search songs or playlists..."
+                  autocomplete="off"
+                />
+                <button class="btn btn-primary" type="submit">Search</button>
+              </form>
+            </div>
+            <div id="search-results-area" class="search-results-area">
+              <p class="empty-hint">Search Spotify's catalog (10 results per page to stay within personal-tier limits).</p>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      <!-- Bottom Player Bar -->
+      <footer class="player-bar">
+        <div class="player-now">
+          <div id="now-art" class="now-art"></div>
+          <div class="now-info">
+            <div id="now-title" class="now-title">Nothing playing</div>
+            <div id="now-artist" class="now-artist">Select any track to start playback</div>
+          </div>
+        </div>
+
+        <div class="player-controls-wrap">
+          <div class="player-buttons">
+            <button
+              id="btn-playback-shuffle"
+              class="icon-btn shuffle-toggle-btn"
+              data-tooltip="Shuffle playback (keep playlist order)"
+              aria-label="Toggle playback shuffle"
+              aria-pressed="false"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="16 3 21 3 21 8" />
+                <line x1="4" y1="20" x2="21" y2="3" />
+                <polyline points="21 16 21 21 16 21" />
+                <line x1="15" y1="15" x2="21" y2="21" />
+                <line x1="4" y1="4" x2="9" y2="9" />
+              </svg>
+            </button>
+
+            <button id="btn-prev" class="icon-btn" data-tooltip="Previous" aria-label="Previous track">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+              </svg>
+            </button>
+
+            <button
+              id="btn-play-pause"
+              class="play-circle-btn"
+              data-tooltip="Play / Pause (Space)"
+              aria-label="Play or pause"
+            >
+              <svg id="icon-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.86-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+              </svg>
+              <svg id="icon-pause" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
+              </svg>
+            </button>
+
+            <button id="btn-next" class="icon-btn" data-tooltip="Next" aria-label="Next track">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="progress-row">
+            <span id="time-elapsed" class="time-label">0:00</span>
+            <input id="seek-slider" class="range-slider" type="range" min="0" max="1000" value="0" />
+            <span id="time-total" class="time-label">0:00</span>
+          </div>
+        </div>
+
+        <div class="player-right">
+          <button
+            id="btn-connect-pill"
+            class="connect-pill"
+            data-tooltip="Spotify Connect status (click to reconnect)"
+          >
+            <span id="connect-dot" class="connect-dot"></span>
+            <span id="connect-label">Disconnected</span>
+          </button>
+
+          <div class="volume-wrap">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            </svg>
+            <input
+              id="volume-slider"
+              class="range-slider volume-slider"
+              type="range"
+              min="0"
+              max="100"
+              value="80"
+            />
+          </div>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>Featherplay Settings</h2>
+          <button id="btn-close-settings" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+        <form id="settings-form" class="setup-form">
+          <label for="modal-client-id">Spotify Client ID</label>
+          <input id="modal-client-id" type="text" required />
+
+          <div class="form-row-2">
+            <div>
+              <label for="modal-device-name">Connect Device Name</label>
+              <input id="modal-device-name" type="text" required />
+            </div>
+            <div>
+              <label for="modal-redirect-port">Callback Port</label>
+              <input id="modal-redirect-port" type="number" min="1024" max="65535" required />
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Local Cache</button>
+            <button class="btn btn-primary" type="submit">Save Settings</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

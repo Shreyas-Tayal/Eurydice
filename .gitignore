@@ -1,0 +1,41 @@
+# Featherplay — Repo Hygiene & Security
+# NEVER commit credentials, OAuth tokens, or librespot auth caches!
+.env
+.env.*
+!.env.example
+*.env.local
+secrets/
+credentials.json
+auth.json
+tokens.json
+oauth_token*
+librespot_cache/
+cache/
+*.db
+*.sqlite
+*.sqlite3
+
+# Rust / Cargo
+target/
+src-tauri/target/
+**/*.rs.bk
+*.pdb
+
+# Node / Frontend
+node_modules/
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Tauri build outputs
+src-tauri/gen/
+dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
