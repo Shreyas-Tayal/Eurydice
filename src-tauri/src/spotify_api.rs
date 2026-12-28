@@ -24,8 +24,16 @@ pub struct PlaylistSummary {
     pub owner_name: String,
     pub track_count: u32,
     pub image_url: Option<String>,
+    #[serde(default)]
+    pub thumb_url: Option<String>,
     pub uri: String,
     pub snapshot_id: String,
+    #[serde(default)]
+    pub is_mirrored_mix: bool,
+    #[serde(default)]
+    pub source_uri: Option<String>,
+    #[serde(default)]
+    pub last_synced_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +47,8 @@ pub struct TrackItem {
     pub album_id: Option<String>,
     pub album_art_url: Option<String>,
     #[serde(default)]
+    pub album_thumb_url: Option<String>,
+    #[serde(default)]
     pub release_date: Option<String>,
     pub duration_ms: u64,
     pub added_at: Option<String>,
@@ -46,8 +56,45 @@ pub struct TrackItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistSummary {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub image_url: Option<String>,
+    pub genres: Vec<String>,
+    pub followers: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumSummary {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub album_type: String,
+    pub release_date: Option<String>,
+    pub total_tracks: u32,
+    pub image_url: Option<String>,
+    pub artists: Vec<String>,
+    pub artist_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistDetail {
+    pub artist: ArtistSummary,
+    pub albums: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumDetail {
+    pub album: AlbumSummary,
+    pub tracks: Vec<TrackItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResults {
     pub tracks: Vec<TrackItem>,
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
     pub playlists: Vec<PlaylistSummary>,
     pub offset: u32,
     pub limit: u32,
@@ -236,12 +283,79 @@ impl SpotifyApi {
         client_id: &str,
         force_refresh: bool,
     ) -> Result<Vec<PlaylistSummary>, String> {
-        if !force_refresh {
+        let mix_meta = crate::mixes_bridge::load_mix_meta();
+
+        let mut playlists = if !force_refresh {
             if let Some(cached) = self.read_cache::<Vec<PlaylistSummary>>("playlists.json") {
-                return Ok(cached);
+                cached
+            } else {
+                self.fetch_playlists_remote(client_id).await?
+            }
+        } else {
+            self.fetch_playlists_remote(client_id).await?
+        };
+
+        // Build fast lookup by exact mirror_id (so mirrors without "(Mirror)" suffix are always identified safely)
+        let mut meta_by_id = std::collections::HashMap::new();
+        for meta in mix_meta.values() {
+            if let Some(ref mid) = meta.mirror_id {
+                meta_by_id.insert(mid.as_str(), meta);
             }
         }
 
+        // Apply official Spotify mix covers, source URIs, last_synced_at & track counts
+        for pl in &mut playlists {
+            let raw_lower = pl.name.trim().to_lowercase();
+            let ends_mirror = raw_lower.ends_with("(mirror)");
+            let clean_key = crate::mixes_bridge::normalize_mix_key(&pl.name);
+
+            let matched_meta = meta_by_id
+                .get(pl.id.as_str())
+                .copied()
+                .or_else(|| {
+                    // Only match by name if it ends with "(Mirror)" OR if mix_meta has an entry
+                    // without a conflicting mirror_id (prevents ever colliding with personal playlists)
+                    mix_meta.get(&clean_key).filter(|m| {
+                        ends_mirror || m.mirror_id.as_deref().map_or(true, |id| id == pl.id)
+                    })
+                });
+
+            if let Some(meta) = matched_meta {
+                pl.is_mirrored_mix = true;
+                pl.source_uri = meta.source_uri.clone();
+                pl.last_synced_at = meta.last_synced_at;
+                if let Some(ref cover) = meta.cover_url {
+                    pl.image_url = Some(cover.clone());
+                    pl.thumb_url = Some(cover.clone());
+                }
+                if pl.track_count == 0 {
+                    if let Some(count) = meta.track_count {
+                        pl.track_count = count;
+                    }
+                }
+            } else if ends_mirror {
+                pl.is_mirrored_mix = true;
+            }
+
+            // Never display "(Mirror)" in playlist titles inside Featherplay
+            if pl.is_mirrored_mix {
+                pl.name = crate::mixes_bridge::strip_mirror_suffix(&pl.name);
+            }
+
+            if pl.track_count == 0 {
+                let cache_name = format!("playlist_{}.json", sanitize_filename(&pl.id));
+                if let Some(tracks) = self.read_cache::<Vec<TrackItem>>(&cache_name) {
+                    if !tracks.is_empty() {
+                        pl.track_count = tracks.len() as u32;
+                    }
+                }
+            }
+        }
+
+        Ok(playlists)
+    }
+
+    async fn fetch_playlists_remote(&self, client_id: &str) -> Result<Vec<PlaylistSummary>, String> {
         let mut playlists = Vec::new();
         let mut next_url = Some(format!("{API_BASE}/me/playlists?limit=50"));
 
@@ -266,7 +380,10 @@ impl SpotifyApi {
         let cache_name = format!("playlist_{}.json", sanitize_filename(playlist_id));
         if !force_refresh {
             if let Some(cached) = self.read_cache::<Vec<TrackItem>>(&cache_name) {
-                return Ok(cached);
+                // Never get stuck on a stale empty cached playlist — re-fetch if 0 tracks
+                if !cached.is_empty() {
+                    return Ok(cached);
+                }
             }
         }
 
@@ -340,6 +457,8 @@ impl SpotifyApi {
         if trimmed.is_empty() {
             return Ok(SearchResults {
                 tracks: vec![],
+                albums: vec![],
+                artists: vec![],
                 playlists: vec![],
                 offset: 0,
                 limit: 10,
@@ -350,7 +469,7 @@ impl SpotifyApi {
             .map_err(|e| format!("Invalid search URL: {e}"))?;
         url.query_pairs_mut()
             .append_pair("q", trimmed)
-            .append_pair("type", "track,playlist")
+            .append_pair("type", "track,album,artist,playlist")
             .append_pair("limit", "10")
             .append_pair("offset", &offset.to_string());
 
@@ -363,6 +482,28 @@ impl SpotifyApi {
                     .into_iter()
                     .flatten()
                     .filter_map(|t| t.into_track_item(None))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let albums = raw
+            .albums
+            .map(|p| {
+                p.items
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.into_summary())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let artists = raw
+            .artists
+            .map(|p| {
+                p.items
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.into_summary())
                     .collect()
             })
             .unwrap_or_default();
@@ -380,10 +521,124 @@ impl SpotifyApi {
 
         Ok(SearchResults {
             tracks,
+            albums,
+            artists,
             playlists,
             offset,
             limit: 10,
         })
+    }
+
+    /// Fetches artist profile + discography (albums & singles) using Personal-tier allowed endpoints.
+    pub async fn get_artist_detail(
+        &self,
+        client_id: &str,
+        artist_id: &str,
+    ) -> Result<ArtistDetail, String> {
+        let cache_name = format!("artist_{}.json", sanitize_filename(artist_id));
+        if let Some(cached) = self.read_cache::<ArtistDetail>(&cache_name) {
+            return Ok(cached);
+        }
+
+        let raw_artist: RawArtistFull = self
+            .get_json(&format!("{API_BASE}/artists/{artist_id}"), client_id)
+            .await?;
+        let artist = raw_artist
+            .into_summary()
+            .ok_or_else(|| "Invalid artist payload from Spotify.".to_string())?;
+
+        // Spotify Personal-tier caps /artists/{id}/albums at limit=10 per request; paginate cleanly.
+        let mut seen = std::collections::HashSet::new();
+        let mut albums = Vec::new();
+        let mut next_url = Some(format!(
+            "{API_BASE}/artists/{artist_id}/albums?include_groups=album,single&limit=10"
+        ));
+        let mut pages = 0u32;
+
+        while let Some(url) = next_url {
+            let raw_albums: RawPage<RawAlbum> = self.get_json(&url, client_id).await?;
+            for raw_alb in raw_albums.items.into_iter().flatten() {
+                if let Some(summary) = raw_alb.into_summary() {
+                    let dedup_key = format!(
+                        "{}|{}",
+                        summary.name.to_lowercase(),
+                        summary.release_date.as_deref().unwrap_or("")
+                    );
+                    if seen.insert(dedup_key) {
+                        albums.push(summary);
+                    }
+                }
+            }
+            next_url = raw_albums.next;
+            pages += 1;
+            if pages >= 5 {
+                break;
+            }
+        }
+
+        // Sort newest release first
+        albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+
+        let detail = ArtistDetail { artist, albums };
+        let _ = self.write_cache(&cache_name, &detail);
+        Ok(detail)
+    }
+
+    /// Fetches full album metadata and its complete tracklist.
+    pub async fn get_album_detail(
+        &self,
+        client_id: &str,
+        album_id: &str,
+    ) -> Result<AlbumDetail, String> {
+        let cache_name = format!("album_{}.json", sanitize_filename(album_id));
+        if let Some(cached) = self.read_cache::<AlbumDetail>(&cache_name) {
+            return Ok(cached);
+        }
+
+        let raw: RawAlbumFull = self
+            .get_json(&format!("{API_BASE}/albums/{album_id}"), client_id)
+            .await?;
+
+        let album_art = raw
+            .images
+            .as_ref()
+            .and_then(|imgs| imgs.first())
+            .map(|i| i.url.clone());
+        let album_thumb = raw
+            .images
+            .as_ref()
+            .and_then(|imgs| imgs.last())
+            .map(|i| i.url.clone());
+        let album_artists_vec = raw.artists.clone().unwrap_or_default();
+        let album = AlbumSummary {
+            id: raw.id.clone(),
+            uri: raw.uri.clone(),
+            name: raw.name.clone(),
+            album_type: raw.album_type.unwrap_or_else(|| "album".to_string()),
+            release_date: raw.release_date.clone(),
+            total_tracks: raw.total_tracks.unwrap_or(0),
+            image_url: album_art.clone(),
+            artists: album_artists_vec.iter().map(|a| a.name.clone()).collect(),
+            artist_ids: album_artists_vec.into_iter().filter_map(|a| a.id).collect(),
+        };
+
+        let mut tracks = Vec::new();
+        if let Some(page) = raw.tracks {
+            for t in page.items.into_iter().flatten() {
+                if let Some(mut item) = t.into_track_item(None) {
+                    item.album_name = album.name.clone();
+                    item.album_id = Some(album.id.clone());
+                    item.album_art_url = album_art.clone();
+                    item.album_thumb_url = album_thumb.clone();
+                    item.release_date = album.release_date.clone();
+                    tracks.push(item);
+                }
+            }
+        }
+
+        let detail = AlbumDetail { album, tracks };
+        let _ = self.write_cache(&cache_name, &detail);
+        Ok(detail)
     }
 
     fn cache_path(&self, name: &str) -> PathBuf {
@@ -488,21 +743,27 @@ impl RawPlaylist {
             .owner
             .and_then(|o| o.display_name.or(o.id))
             .unwrap_or_else(|| "Spotify".to_string());
+        let (image_url, thumb_url) = match self.images {
+            Some(imgs) if !imgs.is_empty() => {
+                let first = imgs.first().map(|i| i.url.clone());
+                let last = imgs.last().map(|i| i.url.clone());
+                (first, last)
+            }
+            _ => (None, None),
+        };
         PlaylistSummary {
             id: self.id,
             name: self.name,
             description: self.description.unwrap_or_default(),
             owner_name,
             track_count: self.tracks.map(|t| t.total).unwrap_or(0),
-            image_url: self.images.and_then(|mut imgs| {
-                if imgs.is_empty() {
-                    None
-                } else {
-                    Some(imgs.remove(0).url)
-                }
-            }),
+            image_url,
+            thumb_url,
             uri: self.uri,
             snapshot_id: self.snapshot_id.unwrap_or_default(),
+            is_mirrored_mix: false,
+            source_uri: None,
+            last_synced_at: None,
         }
     }
 }
@@ -521,18 +782,84 @@ struct RawSavedTrackEntry {
     track: RawTrack,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawArtist {
     id: Option<String>,
     name: String,
 }
 
 #[derive(Debug, Deserialize)]
+struct RawFollowers {
+    total: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawArtistFull {
+    id: Option<String>,
+    uri: Option<String>,
+    name: Option<String>,
+    images: Option<Vec<RawImage>>,
+    genres: Option<Vec<String>>,
+    followers: Option<RawFollowers>,
+}
+
+impl RawArtistFull {
+    fn into_summary(self) -> Option<ArtistSummary> {
+        let id = self.id?;
+        let uri = self.uri.unwrap_or_else(|| format!("spotify:artist:{id}"));
+        Some(ArtistSummary {
+            id,
+            uri,
+            name: self.name.unwrap_or_else(|| "Unknown Artist".to_string()),
+            image_url: self.images.and_then(|imgs| imgs.into_iter().next()).map(|i| i.url),
+            genres: self.genres.unwrap_or_default(),
+            followers: self.followers.and_then(|f| f.total).unwrap_or(0),
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct RawAlbum {
     id: Option<String>,
+    uri: Option<String>,
     name: String,
+    album_type: Option<String>,
+    total_tracks: Option<u32>,
     images: Option<Vec<RawImage>>,
     release_date: Option<String>,
+    artists: Option<Vec<RawArtist>>,
+}
+
+impl RawAlbum {
+    fn into_summary(self) -> Option<AlbumSummary> {
+        let id = self.id?;
+        let uri = self.uri.unwrap_or_else(|| format!("spotify:album:{id}"));
+        let artists_vec = self.artists.unwrap_or_default();
+        Some(AlbumSummary {
+            id,
+            uri,
+            name: self.name,
+            album_type: self.album_type.unwrap_or_else(|| "album".to_string()),
+            release_date: self.release_date,
+            total_tracks: self.total_tracks.unwrap_or(0),
+            image_url: self.images.and_then(|imgs| imgs.into_iter().next()).map(|i| i.url),
+            artists: artists_vec.iter().map(|a| a.name.clone()).collect(),
+            artist_ids: artists_vec.into_iter().filter_map(|a| a.id).collect(),
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAlbumFull {
+    id: String,
+    uri: String,
+    name: String,
+    album_type: Option<String>,
+    release_date: Option<String>,
+    total_tracks: Option<u32>,
+    images: Option<Vec<RawImage>>,
+    artists: Option<Vec<RawArtist>>,
+    tracks: Option<RawPage<RawTrack>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -564,13 +891,15 @@ impl RawTrack {
         let artists_vec = self.artists.unwrap_or_default();
         let artists = artists_vec.iter().map(|a| a.name.clone()).collect();
         let artist_ids = artists_vec.into_iter().filter_map(|a| a.id).collect();
-        let (album_name, album_id, album_art_url, release_date) = match self.album {
+        let (album_name, album_id, album_art_url, album_thumb_url, release_date) = match self.album {
             Some(alb) => {
-                // Pick the highest-res cover art (Spotify returns widest first)
-                let art = alb.images.and_then(|imgs| imgs.into_iter().next()).map(|i| i.url);
-                (alb.name, alb.id, art, alb.release_date)
+                // Spotify returns widest (640px) first and smallest (64px) last.
+                // Use 64px thumbnails in track rows (100x less decoded RAM than 640px).
+                let art = alb.images.as_ref().and_then(|imgs| imgs.first()).map(|i| i.url.clone());
+                let thumb = alb.images.as_ref().and_then(|imgs| imgs.last()).map(|i| i.url.clone());
+                (alb.name, alb.id, art, thumb, alb.release_date)
             }
-            None => (String::new(), None, None, None),
+            None => (String::new(), None, None, None, None),
         };
 
         Some(TrackItem {
@@ -582,6 +911,7 @@ impl RawTrack {
             album_name,
             album_id,
             album_art_url,
+            album_thumb_url,
             release_date,
             duration_ms: self.duration_ms.unwrap_or_default(),
             added_at,
@@ -593,6 +923,8 @@ impl RawTrack {
 #[derive(Debug, Deserialize)]
 struct RawSearchResponse {
     tracks: Option<RawPage<RawTrack>>,
+    albums: Option<RawPage<RawAlbum>>,
+    artists: Option<RawPage<RawArtistFull>>,
     playlists: Option<RawPage<RawPlaylist>>,
 }
 

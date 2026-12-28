@@ -164,7 +164,11 @@ export class SpotifySdkPlayer {
                     uri: cur.uri,
                     name: cur.name,
                     artists: (cur.artists || []).map((a) => a.name),
+                    artist_ids: (cur.artists || [])
+                      .map((a) => a.uri?.split(':').pop())
+                      .filter(Boolean),
                     album_name: cur.album?.name || '',
+                    album_id: cur.album?.uri?.split(':').pop() || null,
                     album_art_url: cur.album?.images?.[0]?.url || null,
                     duration_ms: sdkState.duration ?? cur.duration_ms ?? 0,
                   }

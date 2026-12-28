@@ -113,6 +113,13 @@
           </div>
 
           <nav class="sidebar-nav">
+            <button id="nav-home" class="nav-item active" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 10.5L12 3l9 7.5" />
+                <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5" />
+              </svg>
+              <span>Home</span>
+            </button>
             <button id="nav-search" class="nav-item" type="button">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="11" cy="11" r="8" />
@@ -125,6 +132,18 @@
                 <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
               </svg>
               <span>Liked Songs</span>
+            </button>
+            <button
+              id="nav-refresh-mixes"
+              class="nav-item"
+              type="button"
+              data-tooltip="Refresh Mixes or pick a checklist to sync"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l1.9 4.2L18 9l-4.1 1.8L12 15l-1.9-4.2L6 9l4.1-1.8L12 3z" />
+                <path d="M19 15l.9 2 2.1.9-2.1.9-.9 2-.9-2-2.1-.9 2.1-.9.9-2z" />
+              </svg>
+              <span id="nav-refresh-mixes-label">Refresh Mixes</span>
             </button>
           </nav>
 
@@ -164,8 +183,13 @@
 
         <!-- Main View -->
         <main class="main-view">
+          <!-- Home View -->
+          <div id="home-view" class="view-pane">
+            <div id="home-content" class="subview-scroll home-scroll"></div>
+          </div>
+
           <!-- Playlist / Liked Songs View -->
-          <div id="playlist-view" class="view-pane">
+          <div id="playlist-view" class="view-pane hidden">
             <header class="playlist-hero">
               <div id="hero-cover" class="hero-cover"></div>
               <div class="hero-meta">
@@ -348,6 +372,21 @@
               </div>
             </div>
 
+            <div id="sync-disclaimer-banner" class="sync-disclaimer hidden" role="status">
+              <div class="sync-disclaimer-left">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
+                </svg>
+                <span id="sync-disclaimer-text"></span>
+              </div>
+              <div class="sync-disclaimer-actions">
+                <button id="btn-sync-disclaimer-now" class="btn btn-secondary btn-xs" type="button">Sync Now</button>
+                <button id="btn-sync-disclaimer-dismiss" class="icon-btn icon-btn-xs" type="button" aria-label="Dismiss notice">✕</button>
+              </div>
+            </div>
+
             <div class="track-table-wrap">
               <div class="track-header">
                 <span class="col-num">#</span>
@@ -377,6 +416,22 @@
             <div id="search-results-area" class="search-results-area">
               <p class="empty-hint">Search Spotify's catalog (10 results per page to stay within personal-tier limits).</p>
             </div>
+          </div>
+
+          <!-- Artist Discography View -->
+          <div id="artist-view" class="view-pane hidden">
+            <div class="subview-topbar">
+              <button id="btn-artist-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
+            </div>
+            <div id="artist-content" class="subview-scroll"></div>
+          </div>
+
+          <!-- Album Detail View -->
+          <div id="album-view" class="view-pane hidden">
+            <div class="subview-topbar">
+              <button id="btn-album-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
+            </div>
+            <div id="album-content" class="subview-scroll"></div>
           </div>
         </main>
       </div>
@@ -469,6 +524,102 @@
           </div>
         </div>
       </footer>
+    </div>
+
+    <!-- Refresh Mixes & Sync Checklist Modal -->
+    <div id="mixes-modal" class="modal-backdrop hidden">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <h2>Refresh Mixes &amp; Sync Checklist</h2>
+          <button id="btn-close-mixes" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+        <div class="mixes-body">
+          <p class="mixes-desc">
+            <strong>Refresh Mixes</strong> updates <strong>Daylist</strong>, <strong>Discover Weekly</strong>,
+            and <strong>Daily Mix 1–6</strong> via Spicetify. Or pick specific playlists from the checklist below to
+            sync only what you want.
+          </p>
+
+          <div id="mixes-checklist-section" class="add-mix-section">
+            <div class="checklist-toolbar">
+              <span class="add-mix-label">Select playlists to sync</span>
+              <div class="checklist-quick-btns">
+                <button id="btn-check-stale" class="btn btn-ghost btn-xs" type="button">Out of Sync</button>
+                <button id="btn-check-core" class="btn btn-ghost btn-xs" type="button">Core &amp; Daily</button>
+                <button id="btn-check-all" class="btn btn-ghost btn-xs" type="button">All</button>
+                <button id="btn-check-none" class="btn btn-ghost btn-xs" type="button">None</button>
+              </div>
+            </div>
+            <div id="mixes-checklist-list" class="discovered-mixes-list"></div>
+          </div>
+
+          <div id="mixes-status-box" class="mixes-status-box"></div>
+
+          <div class="modal-footer">
+            <button id="btn-install-spicetify-ext" class="btn btn-secondary btn-sm" type="button">
+              Install Extension
+            </button>
+            <div class="modal-footer-right">
+              <button id="btn-sync-checklist-selected" class="btn btn-secondary" type="button" disabled>
+                Sync Selected
+              </button>
+              <button id="btn-run-mixes-sync" class="btn btn-primary" type="button">
+                Refresh Mixes
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add Spotify Mood / Mix Playlist Modal -->
+    <div id="add-mix-modal" class="modal-backdrop hidden">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <h2>Add Spotify Mood &amp; Mix Playlists</h2>
+          <button id="btn-close-add-mix" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+        <div class="mixes-body">
+          <div class="add-mix-section">
+            <label for="input-custom-mix-url" class="add-mix-label">Paste any Spotify Playlist link or URI</label>
+            <form id="custom-mix-form" class="custom-mix-row">
+              <input
+                id="input-custom-mix-url"
+                type="text"
+                placeholder="https://open.spotify.com/playlist/37i9dQZF1..."
+                autocomplete="off"
+              />
+              <button id="btn-mirror-custom-url" class="btn btn-primary btn-sm" type="submit">
+                Add &amp; Mirror
+              </button>
+            </form>
+            <p class="add-mix-hint">
+              Works for any Spotify mood, genre, or editorial playlist (e.g. Chill Mix, Happy Mix, lofi beats, Deep Focus).
+            </p>
+          </div>
+
+          <div class="add-mix-divider"><span>or discover from your Spotify</span></div>
+
+          <div class="add-mix-section">
+            <div class="add-mix-scan-bar">
+              <span class="add-mix-label">Your Mood Mixes &amp; Spotify Playlists</span>
+              <button id="btn-scan-spotify-mixes" class="btn btn-secondary btn-sm" type="button">
+                Scan Spotify
+              </button>
+            </div>
+            <div id="discovered-mixes-list" class="discovered-mixes-list">
+              <p class="empty-hint">Click <strong>Scan Spotify</strong> to list your Mood mixes, Genre/Decade mixes, On Repeat, and saved Spotify playlists.</p>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <span id="add-mix-selected-count" class="add-mix-count"></span>
+            <button id="btn-mirror-selected-mixes" class="btn btn-primary" type="button" disabled>
+              Mirror Selected
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Settings Modal -->

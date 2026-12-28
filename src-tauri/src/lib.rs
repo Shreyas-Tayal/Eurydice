@@ -1,11 +1,15 @@
 mod auth;
 mod config;
+mod mixes_bridge;
 mod spotify_api;
 
 use auth::AuthManager;
 use config::{AppPaths, AppSettings};
+use mixes_bridge::{DiscoveredMix, MixesBridgeStatus, RefreshMixesResult};
 use serde::Serialize;
-use spotify_api::{PlaylistSummary, SearchResults, SpotifyApi, TrackItem, UserProfile};
+use spotify_api::{
+    AlbumDetail, ArtistDetail, PlaylistSummary, SearchResults, SpotifyApi, TrackItem, UserProfile,
+};
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::RwLock;
@@ -164,6 +168,55 @@ async fn search_spotify(
 }
 
 #[tauri::command]
+async fn get_artist_detail(
+    artist_id: String,
+    state: State<'_, AppState>,
+) -> Result<ArtistDetail, String> {
+    let settings = state.settings.read().await.clone();
+    state
+        .api
+        .get_artist_detail(&settings.client_id, &artist_id)
+        .await
+}
+
+#[tauri::command]
+async fn get_album_detail(
+    album_id: String,
+    state: State<'_, AppState>,
+) -> Result<AlbumDetail, String> {
+    let settings = state.settings.read().await.clone();
+    state
+        .api
+        .get_album_detail(&settings.client_id, &album_id)
+        .await
+}
+
+#[tauri::command]
+fn check_mixes_bridge_status() -> MixesBridgeStatus {
+    mixes_bridge::check_status()
+}
+
+#[tauri::command]
+fn install_spicetify_extension() -> Result<String, String> {
+    mixes_bridge::install_extension()
+}
+
+#[tauri::command]
+async fn refresh_mixes(
+    target_mix: Option<String>,
+    target_uri: Option<String>,
+    target_uris: Option<Vec<String>>,
+    target_mixes: Option<Vec<String>>,
+) -> Result<RefreshMixesResult, String> {
+    mixes_bridge::run_refresh_mixes(target_mix, target_uri, target_uris, target_mixes).await
+}
+
+#[tauri::command]
+async fn discover_spotify_mixes() -> Result<Vec<DiscoveredMix>, String> {
+    mixes_bridge::discover_spotify_mixes().await
+}
+
+#[tauri::command]
 async fn start_playback(
     device_id: String,
     track_uris: Vec<String>,
@@ -239,6 +292,12 @@ pub fn run() {
             get_playlist_tracks,
             get_liked_songs,
             search_spotify,
+            get_artist_detail,
+            get_album_detail,
+            check_mixes_bridge_status,
+            install_spicetify_extension,
+            refresh_mixes,
+            discover_spotify_mixes,
             start_playback,
             transfer_playback,
             save_volume,
