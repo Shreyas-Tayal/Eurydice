@@ -210,6 +210,102 @@ impl SpotifyApi {
         }
     }
 
+    /// Executes a PUT or DELETE request without a JSON body (used by Spotify 2026 `/v1/me/library?uris=...`),
+    /// with automatic 401 refresh and HTTP 429 Retry-After handling.
+    async fn send_empty_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        client_id: &str,
+    ) -> Result<(), String> {
+        let mut refreshed_once = false;
+        let mut retries_429 = 0u8;
+
+        loop {
+            let token = self.auth.get_valid_access_token(client_id).await?;
+            let resp = self
+                .http
+                .request(method.clone(), url)
+                .bearer_auth(&token)
+                .header(reqwest::header::CONTENT_LENGTH, "0")
+                .send()
+                .await
+                .map_err(|e| format!("Network error calling Spotify API: {e}"))?;
+
+            match resp.status() {
+                StatusCode::OK | StatusCode::ACCEPTED | StatusCode::NO_CONTENT => return Ok(()),
+                StatusCode::UNAUTHORIZED if !refreshed_once => {
+                    refreshed_once = true;
+                    self.auth.refresh_access_token(client_id).await?;
+                    continue;
+                }
+                StatusCode::FORBIDDEN => {
+                    let body = resp.text().await.unwrap_or_default();
+                    if body.to_lowercase().contains("scope") {
+                        return Err(
+                            "Missing Spotify 'user-library-modify' permission — click Sign Out and Sign In once to enable pushing Liked Songs."
+                                .to_string(),
+                        );
+                    }
+                    return Err(format!("Spotify API error 403 Forbidden: {body}"));
+                }
+                StatusCode::TOO_MANY_REQUESTS if retries_429 < 3 => {
+                    retries_429 += 1;
+                    let wait_secs = parse_retry_after(resp.headers())
+                        .unwrap_or(2u64.pow(retries_429 as u32))
+                        .min(30);
+                    log::warn!("Spotify API 429 rate limit — respecting Retry-After: {wait_secs}s");
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    continue;
+                }
+                status => {
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("Spotify library API error {status}: {body}"));
+                }
+            }
+        }
+    }
+
+    /// Pushes batched local Liked Songs additions (`add_uris`) and removals (`remove_uris`)
+    /// using Spotify's 2026 `/v1/me/library?uris=...` endpoint (max 40 URIs per request),
+    /// then refreshes the local `liked_songs.json` cache from Spotify.
+    pub async fn push_liked_changes(
+        &self,
+        client_id: &str,
+        add_uris: Vec<String>,
+        remove_uris: Vec<String>,
+    ) -> Result<Vec<TrackItem>, String> {
+        let valid_adds: Vec<String> = add_uris
+            .into_iter()
+            .filter(|u| u.starts_with("spotify:track:"))
+            .collect();
+        let valid_removes: Vec<String> = remove_uris
+            .into_iter()
+            .filter(|u| u.starts_with("spotify:track:"))
+            .collect();
+
+        for chunk in valid_adds.chunks(40) {
+            let joined = chunk.join(",");
+            let mut url = url::Url::parse(&format!("{API_BASE}/me/library"))
+                .map_err(|e| format!("Invalid library URL: {e}"))?;
+            url.query_pairs_mut().append_pair("uris", &joined);
+            self.send_empty_request(reqwest::Method::PUT, url.as_str(), client_id)
+                .await?;
+        }
+
+        for chunk in valid_removes.chunks(40) {
+            let joined = chunk.join(",");
+            let mut url = url::Url::parse(&format!("{API_BASE}/me/library"))
+                .map_err(|e| format!("Invalid library URL: {e}"))?;
+            url.query_pairs_mut().append_pair("uris", &joined);
+            self.send_empty_request(reqwest::Method::DELETE, url.as_str(), client_id)
+                .await?;
+        }
+
+        // Pull fresh Liked Songs from Spotify so local cache reflects server truth
+        self.get_liked_songs(client_id, true).await
+    }
+
     /// Starts playback of an explicit ordered/shuffled list of track URIs on the Web Playback SDK device.
     pub async fn start_playback(
         &self,
@@ -436,8 +532,8 @@ impl SpotifyApi {
             }
             next_url = page.next;
             pages += 1;
-            // Safety cap (20 pages = 1,000 tracks) so huge libraries don't burn rate limits in MVP
-            if pages >= 20 {
+            // Generous cap (200 pages = 10,000 tracks) to pull full Liked Songs safely
+            if pages >= 200 {
                 break;
             }
         }

@@ -18,7 +18,7 @@ const SPOTIFY_TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 
 /// Scopes needed for Featherplay:
 /// - `streaming` enables official Spotify Web Playback SDK & Spotify Connect
-/// - library/playlist read scopes keep API access strictly read-only for MVP
+/// - `user-library-read` + `user-library-modify` enable pulling Liked Songs & pushing local like/unlike changes
 pub const SPOTIFY_SCOPES: &[&str] = &[
     "streaming",
     "user-read-private",
@@ -26,6 +26,7 @@ pub const SPOTIFY_SCOPES: &[&str] = &[
     "playlist-read-private",
     "playlist-read-collaborative",
     "user-library-read",
+    "user-library-modify",
     "user-read-playback-state",
     "user-modify-playback-state",
     "user-read-currently-playing",

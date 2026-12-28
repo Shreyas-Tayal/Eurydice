@@ -132,6 +132,7 @@
                 <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
               </svg>
               <span>Liked Songs</span>
+              <span id="nav-liked-badge" class="nav-pending-badge hidden"></span>
             </button>
             <button
               id="nav-refresh-mixes"
@@ -387,12 +388,27 @@
               </div>
             </div>
 
+            <div id="liked-push-banner" class="liked-push-banner hidden" role="status">
+              <div class="sync-disclaimer-left">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 19V5" />
+                  <polyline points="5 12 12 5 19 12" />
+                </svg>
+                <span id="liked-push-text"></span>
+              </div>
+              <div class="sync-disclaimer-actions">
+                <button id="btn-push-likes-now" class="btn btn-primary btn-xs" type="button">Push to Spotify</button>
+                <button id="btn-discard-likes" class="btn btn-ghost btn-xs" type="button">Discard</button>
+              </div>
+            </div>
+
             <div class="track-table-wrap">
               <div class="track-header">
                 <span class="col-num">#</span>
                 <button class="col-sort-btn col-title" type="button" data-col-sort="title">Title</button>
                 <button class="col-sort-btn col-album" type="button" data-col-sort="album">Album</button>
                 <button class="col-sort-btn col-date" type="button" data-col-sort="added_at">Date added</button>
+                <span class="col-like" aria-hidden="true"></span>
                 <button class="col-sort-btn col-dur" type="button" data-col-sort="duration">Time</button>
               </div>
               <div id="track-list" class="track-list"></div>
@@ -444,6 +460,13 @@
             <div id="now-title" class="now-title">Nothing playing</div>
             <div id="now-artist" class="now-artist">Select any track to start playback</div>
           </div>
+          <button
+            id="btn-now-like"
+            class="like-btn hidden"
+            type="button"
+            data-tooltip="Save to Liked Songs (staged locally)"
+            aria-label="Save to Liked Songs"
+          ></button>
         </div>
 
         <div class="player-controls-wrap">
@@ -499,6 +522,19 @@
         </div>
 
         <div class="player-right">
+          <button
+            id="btn-push-likes-pill"
+            class="push-likes-pill hidden"
+            type="button"
+            data-tooltip="Push staged Liked Songs changes to Spotify"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5" />
+              <polyline points="5 12 12 5 19 12" />
+            </svg>
+            <span id="push-likes-pill-label">Push 0</span>
+          </button>
+
           <button
             id="btn-connect-pill"
             class="connect-pill"
@@ -617,6 +653,30 @@
             <button id="btn-mirror-selected-mixes" class="btn btn-primary" type="button" disabled>
               Mirror Selected
             </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Unpushed Liked Songs Close Confirmation Modal -->
+    <div id="close-likes-modal" class="modal-backdrop hidden">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <h2>Push Liked Songs Before Closing?</h2>
+          <button id="btn-close-likes-cancel-x" class="icon-btn" aria-label="Cancel">✕</button>
+        </div>
+        <div class="mixes-body">
+          <p id="close-likes-desc" class="mixes-desc"></p>
+          <div class="modal-footer">
+            <button id="btn-close-likes-cancel" class="btn btn-ghost" type="button">Cancel</button>
+            <div class="modal-footer-right">
+              <button id="btn-close-without-push" class="btn btn-secondary" type="button">
+                Close Without Pushing
+              </button>
+              <button id="btn-push-and-close" class="btn btn-primary" type="button">
+                Push &amp; Close
+              </button>
+            </div>
           </div>
         </div>
       </div>

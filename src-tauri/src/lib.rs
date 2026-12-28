@@ -10,8 +10,9 @@ use serde::Serialize;
 use spotify_api::{
     AlbumDetail, ArtistDetail, PlaylistSummary, SearchResults, SpotifyApi, TrackItem, UserProfile,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 use tokio::sync::RwLock;
 
 pub struct AppState {
@@ -19,6 +20,7 @@ pub struct AppState {
     pub settings: Arc<RwLock<AppSettings>>,
     pub auth: AuthManager,
     pub api: SpotifyApi,
+    pub pending_likes_count: Arc<AtomicUsize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -155,6 +157,19 @@ async fn get_liked_songs(
 }
 
 #[tauri::command]
+async fn push_liked_changes(
+    add_uris: Vec<String>,
+    remove_uris: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<TrackItem>, String> {
+    let settings = state.settings.read().await.clone();
+    state
+        .api
+        .push_liked_changes(&settings.client_id, add_uris, remove_uris)
+        .await
+}
+
+#[tauri::command]
 async fn search_spotify(
     query: String,
     offset: Option<u32>,
@@ -263,6 +278,16 @@ async fn clear_cache(state: State<'_, AppState>) -> Result<(), String> {
     state.api.clear_cache()
 }
 
+#[tauri::command]
+fn set_pending_likes_count(count: usize, state: State<'_, AppState>) {
+    state.pending_likes_count.store(count, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn force_close_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -277,10 +302,21 @@ pub fn run() {
         settings: Arc::new(RwLock::new(settings)),
         auth,
         api,
+        pending_likes_count: Arc::new(AtomicUsize::new(0)),
     };
 
     tauri::Builder::default()
         .manage(app_state)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let count = state.pending_likes_count.load(Ordering::Relaxed);
+                if count > 0 {
+                    api.prevent_close();
+                    let _ = window.emit("featherplay-confirm-close", count);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
             save_client_config,
@@ -291,6 +327,9 @@ pub fn run() {
             get_playlists,
             get_playlist_tracks,
             get_liked_songs,
+            push_liked_changes,
+            set_pending_likes_count,
+            force_close_app,
             search_spotify,
             get_artist_detail,
             get_album_detail,

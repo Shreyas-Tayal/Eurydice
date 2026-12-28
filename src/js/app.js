@@ -27,6 +27,11 @@ const state = {
   selectedDiscoveredUris: new Set(),
   selectedChecklistIds: new Set(),
   dismissedStaleIds: new Set(),
+  serverLikedTracks: [],
+  serverLikedUris: new Set(),
+  pendingLikes: new Map(), // uri -> TrackItem
+  pendingUnlikes: new Set(), // uri
+  isPushingLikes: false,
   originalTracks: [],
   displayTracks: [],
   filteredTracks: [],
@@ -77,6 +82,282 @@ function indexTrack(track) {
   }
 }
 
+const PENDING_LIKES_KEY = 'featherplay_pending_likes_v1';
+
+function loadPendingLikesFromStorage() {
+  try {
+    const raw = localStorage.getItem(PENDING_LIKES_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.likes)) {
+      for (const item of parsed.likes) {
+        if (item?.uri) state.pendingLikes.set(item.uri, item);
+      }
+    }
+    if (Array.isArray(parsed?.unlikes)) {
+      for (const uri of parsed.unlikes) {
+        if (typeof uri === 'string' && uri.startsWith('spotify:track:')) {
+          state.pendingUnlikes.add(uri);
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed storage
+  }
+}
+
+function savePendingLikesToStorage() {
+  try {
+    const payload = {
+      likes: Array.from(state.pendingLikes.values()),
+      unlikes: Array.from(state.pendingUnlikes.values()),
+    };
+    localStorage.setItem(PENDING_LIKES_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isTrackLiked(uri) {
+  if (!uri) return false;
+  if (state.pendingLikes.has(uri)) return true;
+  if (state.pendingUnlikes.has(uri)) return false;
+  return state.serverLikedUris.has(uri);
+}
+
+function isTrackLikePending(uri) {
+  if (!uri) return false;
+  return state.pendingLikes.has(uri) || state.pendingUnlikes.has(uri);
+}
+
+const ICON_LIKED_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
+const ICON_UNLIKED_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
+
+function applyLikeButtonState(btn, uri) {
+  if (!btn || !uri) return;
+  const liked = isTrackLiked(uri);
+  const pending = isTrackLikePending(uri);
+  btn.classList.toggle('liked', liked);
+  btn.classList.toggle('pending', pending);
+  btn.innerHTML = liked ? ICON_LIKED_SVG : ICON_UNLIKED_SVG;
+  btn.setAttribute('aria-pressed', String(liked));
+  btn.dataset.tooltip = liked
+    ? pending
+      ? 'Liked locally (click to undo)'
+      : 'Remove from Liked Songs (staged locally)'
+    : pending
+      ? 'Unliked locally (click to restore)'
+      : 'Save to Liked Songs (staged locally)';
+}
+
+function createTrackLikeButton(track) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'like-btn';
+  btn.dataset.likeUri = track.uri;
+  applyLikeButtonState(btn, track.uri);
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleTrackLikeLocal(track);
+  });
+  return btn;
+}
+
+function buildEffectiveLikedTracks() {
+  const seen = new Set();
+  const out = [];
+  // Show newly staged local likes at the top
+  const stagedLikes = Array.from(state.pendingLikes.values()).reverse();
+  for (const t of stagedLikes) {
+    if (t?.uri && !state.serverLikedUris.has(t.uri) && !seen.has(t.uri)) {
+      seen.add(t.uri);
+      out.push(t);
+    }
+  }
+  for (const t of state.serverLikedTracks) {
+    if (t?.uri && !state.pendingUnlikes.has(t.uri) && !seen.has(t.uri)) {
+      seen.add(t.uri);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function renderPendingLikesUi() {
+  const addCount = state.pendingLikes.size;
+  const remCount = state.pendingUnlikes.size;
+  const total = addCount + remCount;
+
+  if (els.navLikedBadge) {
+    els.navLikedBadge.textContent = String(total);
+    els.navLikedBadge.classList.toggle('hidden', total === 0);
+  }
+
+  // Keep Rust window close guard aware of whether there are unpushed Liked Songs changes
+  invoke('set_pending_likes_count', { count: total }).catch(() => {});
+
+  if (els.btnPushLikesPill && els.pushLikesPillLabel) {
+    els.pushLikesPillLabel.textContent = state.isPushingLikes ? 'Pushing...' : `Push ${total}`;
+    els.btnPushLikesPill.classList.toggle('hidden', total === 0);
+    els.btnPushLikesPill.disabled = state.isPushingLikes;
+  }
+
+  if (els.likedPushBanner && els.likedPushText) {
+    const showBanner = total > 0 && state.activeView === 'playlist' && state.activePlaylistId === 'liked';
+    els.likedPushBanner.classList.toggle('hidden', !showBanner);
+    if (showBanner) {
+      const parts = [];
+      if (addCount > 0) parts.push(`+${addCount} liked`);
+      if (remCount > 0) parts.push(`−${remCount} removed`);
+      els.likedPushText.textContent = `${total} local ${total === 1 ? 'change' : 'changes'} ready to push (${parts.join(', ')})`;
+      els.btnPushLikesNow.disabled = state.isPushingLikes;
+      els.btnPushLikesNow.textContent = state.isPushingLikes ? 'Pushing...' : 'Push to Spotify';
+      els.btnDiscardLikes.disabled = state.isPushingLikes;
+    }
+  }
+}
+
+function updateLikeUiEverywhere(uri) {
+  if (uri) {
+    document.querySelectorAll(`.like-btn[data-like-uri="${CSS.escape(uri)}"]`).forEach((btn) => {
+      applyLikeButtonState(btn, uri);
+    });
+  }
+  if (els.btnNowLike && state.playback.current_track_uri) {
+    applyLikeButtonState(els.btnNowLike, state.playback.current_track_uri);
+  }
+  renderPendingLikesUi();
+}
+
+function toggleTrackLikeLocal(track) {
+  if (!track?.uri || !track.uri.startsWith('spotify:track:')) return;
+  const uri = track.uri;
+  const currentlyLiked = isTrackLiked(uri);
+
+  if (currentlyLiked) {
+    if (state.pendingLikes.has(uri)) {
+      state.pendingLikes.delete(uri);
+    } else if (state.serverLikedUris.has(uri)) {
+      state.pendingUnlikes.add(uri);
+    }
+    showToast(`Removed "${track.name || 'Track'}" (staged locally)`);
+  } else {
+    if (state.pendingUnlikes.has(uri)) {
+      state.pendingUnlikes.delete(uri);
+    } else if (!state.serverLikedUris.has(uri)) {
+      state.pendingLikes.set(uri, {
+        ...track,
+        added_at: track.added_at || new Date().toISOString(),
+      });
+    }
+    showToast(`Liked "${track.name || 'Track'}" (staged — click Push to sync)`);
+  }
+
+  savePendingLikesToStorage();
+  updateLikeUiEverywhere(uri);
+
+  if (state.activeView === 'playlist' && state.activePlaylistId === 'liked') {
+    setLoadedTracks(buildEffectiveLikedTracks());
+  }
+}
+
+function discardPendingLikes() {
+  if (state.isPushingLikes) return;
+  state.pendingLikes.clear();
+  state.pendingUnlikes.clear();
+  savePendingLikesToStorage();
+  document.querySelectorAll('.like-btn[data-like-uri]').forEach((btn) => {
+    applyLikeButtonState(btn, btn.dataset.likeUri);
+  });
+  updateLikeUiEverywhere(null);
+  if (state.activeView === 'playlist' && state.activePlaylistId === 'liked') {
+    setLoadedTracks(buildEffectiveLikedTracks());
+  }
+  showToast('Discarded staged Liked Songs changes');
+}
+
+async function pushPendingLikesToSpotify() {
+  if (state.isPushingLikes) return false;
+  const addUris = Array.from(state.pendingLikes.keys());
+  const removeUris = Array.from(state.pendingUnlikes.values());
+  if (addUris.length === 0 && removeUris.length === 0) return true;
+
+  state.isPushingLikes = true;
+  renderPendingLikesUi();
+  showToast('Pushing Liked Songs changes to Spotify...');
+
+  try {
+    const freshTracks = await invoke('push_liked_changes', { addUris, removeUris });
+    state.serverLikedTracks = freshTracks;
+    state.serverLikedUris = new Set(freshTracks.map((t) => t.uri));
+    state.pendingLikes.clear();
+    state.pendingUnlikes.clear();
+    savePendingLikesToStorage();
+
+    document.querySelectorAll('.like-btn[data-like-uri]').forEach((btn) => {
+      applyLikeButtonState(btn, btn.dataset.likeUri);
+    });
+    updateLikeUiEverywhere(null);
+
+    if (state.activeView === 'playlist' && state.activePlaylistId === 'liked') {
+      setLoadedTracks(buildEffectiveLikedTracks());
+    }
+
+    const parts = [];
+    if (addUris.length > 0) parts.push(`${addUris.length} ${addUris.length === 1 ? 'like' : 'likes'}`);
+    if (removeUris.length > 0) parts.push(`${removeUris.length} ${removeUris.length === 1 ? 'removal' : 'removals'}`);
+    showToast(`Pushed ${parts.join(' & ')} to Spotify`);
+    return true;
+  } catch (err) {
+    showToast(`${err}`, 'error');
+    return false;
+  } finally {
+    state.isPushingLikes = false;
+    renderPendingLikesUi();
+  }
+}
+
+function openCloseLikesModal() {
+  const addCount = state.pendingLikes.size;
+  const remCount = state.pendingUnlikes.size;
+  const total = addCount + remCount;
+  if (total === 0) {
+    sdkPlayer.disconnect();
+    invoke('force_close_app').catch(() => {});
+    return;
+  }
+  const parts = [];
+  if (addCount > 0) parts.push(`+${addCount} liked`);
+  if (remCount > 0) parts.push(`−${remCount} removed`);
+  els.closeLikesDesc.textContent = `You have ${total} staged Liked Songs ${total === 1 ? 'change' : 'changes'} (${parts.join(', ')}) that haven't been pushed to Spotify yet. If you close without pushing, they'll stay staged locally for next time.`;
+  els.btnPushAndClose.disabled = false;
+  els.btnPushAndClose.textContent = 'Push & Close';
+  els.btnCloseWithoutPush.disabled = false;
+  els.closeLikesModal.classList.remove('hidden');
+}
+
+async function loadLikedSongsIndex(forceRefresh = false) {
+  try {
+    const tracks = await invoke('get_liked_songs', { forceRefresh });
+    state.serverLikedTracks = tracks;
+    state.serverLikedUris = new Set(tracks.map((t) => t.uri));
+    // Reconcile any staged changes that Spotify already matches
+    for (const uri of Array.from(state.pendingLikes.keys())) {
+      if (state.serverLikedUris.has(uri)) state.pendingLikes.delete(uri);
+    }
+    for (const uri of Array.from(state.pendingUnlikes.values())) {
+      if (!state.serverLikedUris.has(uri)) state.pendingUnlikes.delete(uri);
+    }
+    savePendingLikesToStorage();
+    document.querySelectorAll('.like-btn[data-like-uri]').forEach((btn) => {
+      applyLikeButtonState(btn, btn.dataset.likeUri);
+    });
+    updateLikeUiEverywhere(null);
+  } catch {
+    // Non-fatal background sync
+  }
+}
+
 let volumeSaveTimer = null;
 
 const sdkPlayer = new SpotifySdkPlayer({
@@ -100,6 +381,7 @@ const els = {
   navHome: document.getElementById('nav-home'),
   navSearch: document.getElementById('nav-search'),
   navLiked: document.getElementById('nav-liked'),
+  navLikedBadge: document.getElementById('nav-liked-badge'),
   navRefreshMixes: document.getElementById('nav-refresh-mixes'),
   navRefreshMixesLabel: document.getElementById('nav-refresh-mixes-label'),
   inputPlaylistFilter: document.getElementById('input-playlist-filter'),
@@ -138,6 +420,10 @@ const els = {
   syncDisclaimerText: document.getElementById('sync-disclaimer-text'),
   btnSyncDisclaimerNow: document.getElementById('btn-sync-disclaimer-now'),
   btnSyncDisclaimerDismiss: document.getElementById('btn-sync-disclaimer-dismiss'),
+  likedPushBanner: document.getElementById('liked-push-banner'),
+  likedPushText: document.getElementById('liked-push-text'),
+  btnPushLikesNow: document.getElementById('btn-push-likes-now'),
+  btnDiscardLikes: document.getElementById('btn-discard-likes'),
   btnSortMenu: document.getElementById('btn-sort-menu'),
   sortTriggerLabel: document.getElementById('sort-trigger-label'),
   sortPopover: document.getElementById('sort-popover'),
@@ -152,6 +438,9 @@ const els = {
   nowArt: document.getElementById('now-art'),
   nowTitle: document.getElementById('now-title'),
   nowArtist: document.getElementById('now-artist'),
+  btnNowLike: document.getElementById('btn-now-like'),
+  btnPushLikesPill: document.getElementById('btn-push-likes-pill'),
+  pushLikesPillLabel: document.getElementById('push-likes-pill-label'),
   btnPlaybackShuffle: document.getElementById('btn-playback-shuffle'),
   btnPrev: document.getElementById('btn-prev'),
   btnPlayPause: document.getElementById('btn-play-pause'),
@@ -189,6 +478,12 @@ const els = {
   btnMirrorSelectedMixes: document.getElementById('btn-mirror-selected-mixes'),
 
   settingsModal: document.getElementById('settings-modal'),
+  closeLikesModal: document.getElementById('close-likes-modal'),
+  closeLikesDesc: document.getElementById('close-likes-desc'),
+  btnCloseLikesCancelX: document.getElementById('btn-close-likes-cancel-x'),
+  btnCloseLikesCancel: document.getElementById('btn-close-likes-cancel'),
+  btnCloseWithoutPush: document.getElementById('btn-close-without-push'),
+  btnPushAndClose: document.getElementById('btn-push-and-close'),
   btnCloseSettings: document.getElementById('btn-close-settings'),
   settingsForm: document.getElementById('settings-form'),
   modalClientId: document.getElementById('modal-client-id'),
@@ -198,14 +493,22 @@ const els = {
 };
 
 async function init() {
+  loadPendingLikesFromStorage();
   bindEvents();
   renderSortMenu();
   renderViewMode();
   renderPlaybackShuffleButton();
+  renderPendingLikesUi();
 
   window.addEventListener('beforeunload', () => {
     sdkPlayer.disconnect();
   });
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event.listen('featherplay-confirm-close', () => {
+      openCloseLikesModal();
+    });
+  }
 
   // Smooth local progress ticker while playing (zero API polling)
   window.setInterval(() => {
@@ -299,6 +602,8 @@ async function loadLibrary(forceRefresh) {
     renderSidebarPlaylists();
     renderHomePage();
     updateViewVisibility();
+    // Pull Liked Songs index in background so heart/check indicators work across every view
+    loadLikedSongsIndex(false);
   } catch (err) {
     showToast(`Failed loading playlists: ${err}`, 'error');
   }
@@ -752,9 +1057,19 @@ async function selectLikedSongs(forceRefresh) {
 
   try {
     const tracks = await invoke('get_liked_songs', { forceRefresh });
-    setLoadedTracks(tracks);
+    state.serverLikedTracks = tracks;
+    state.serverLikedUris = new Set(tracks.map((t) => t.uri));
+    for (const uri of Array.from(state.pendingLikes.keys())) {
+      if (state.serverLikedUris.has(uri)) state.pendingLikes.delete(uri);
+    }
+    for (const uri of Array.from(state.pendingUnlikes.values())) {
+      if (!state.serverLikedUris.has(uri)) state.pendingUnlikes.delete(uri);
+    }
+    savePendingLikesToStorage();
+    setLoadedTracks(buildEffectiveLikedTracks());
+    renderPendingLikesUi();
     if (forceRefresh) {
-      showToast(`Synced ${tracks.length} Liked Songs`);
+      showToast(`Synced ${tracks.length} Liked Songs from Spotify`);
     }
   } catch (err) {
     els.trackList.innerHTML = `<p class="empty-hint">Could not load Liked Songs: ${escapeHtml(String(err))}</p>`;
@@ -1006,6 +1321,7 @@ function renderHero(meta, tracks) {
   }
 
   renderSyncDisclaimer(meta);
+  renderPendingLikesUi();
 }
 
 function renderSyncDisclaimer(meta) {
@@ -1134,6 +1450,12 @@ function renderVirtualTrackWindow(force = false) {
     const titleEl = document.createElement('div');
     titleEl.className = 'track-name';
     titleEl.textContent = track.name;
+    if (state.activePlaylistId === 'liked' && state.pendingLikes.has(track.uri)) {
+      const pend = document.createElement('span');
+      pend.className = 'pending-pill';
+      pend.textContent = 'Pending';
+      titleEl.appendChild(pend);
+    }
     const artistEl = document.createElement('div');
     artistEl.className = 'track-artist';
     if (track.explicit) {
@@ -1166,11 +1488,13 @@ function renderVirtualTrackWindow(force = false) {
     colDate.className = 'track-date';
     colDate.textContent = formatAddedDate(track.added_at);
 
+    const colLike = createTrackLikeButton(track);
+
     const colDur = document.createElement('span');
     colDur.className = 'col-dur track-dur';
     colDur.textContent = formatDuration(track.duration_ms);
 
-    row.append(colNum, colTitle, colAlbum, colDate, colDur);
+    row.append(colNum, colTitle, colAlbum, colDate, colLike, colDur);
     row.addEventListener('click', () => handleTrackRowClick(track, displayIndex));
     frag.appendChild(row);
   }
@@ -1625,11 +1949,13 @@ function buildSimpleTrackRow(track, idx, uris) {
   dateEl.className = 'track-date';
   dateEl.textContent = track.release_date ? track.release_date.slice(0, 4) : '—';
 
+  const likeEl = createTrackLikeButton(track);
+
   const durEl = document.createElement('span');
   durEl.className = 'col-dur track-dur';
   durEl.textContent = formatDuration(track.duration_ms);
 
-  row.append(num, titleCell, albumEl, dateEl, durEl);
+  row.append(num, titleCell, albumEl, dateEl, likeEl, durEl);
   row.addEventListener('click', async () => {
     try {
       if (state.playback.current_track_uri === track.uri) {
@@ -2348,6 +2674,11 @@ function renderNowPlayingMeta() {
     img.alt = '';
     els.nowArt.appendChild(img);
   }
+  if (els.btnNowLike) {
+    els.btnNowLike.classList.remove('hidden');
+    els.btnNowLike.dataset.likeUri = uri;
+    applyLikeButtonState(els.btnNowLike, uri);
+  }
 }
 
 function bindEvents() {
@@ -2416,6 +2747,41 @@ function bindEvents() {
   };
   els.nowTitle.addEventListener('click', openNowPlayingAlbum);
   els.nowArt.addEventListener('click', openNowPlayingAlbum);
+  els.btnNowLike.addEventListener('click', () => {
+    const uri = state.playback.current_track_uri;
+    if (!uri) return;
+    const track = state.trackIndexByUri.get(uri) || state.playback.current_track_meta;
+    if (track) toggleTrackLikeLocal(track);
+  });
+  els.btnPushLikesNow.addEventListener('click', pushPendingLikesToSpotify);
+  els.btnPushLikesPill.addEventListener('click', pushPendingLikesToSpotify);
+  els.btnDiscardLikes.addEventListener('click', discardPendingLikes);
+
+  const cancelCloseLikesModal = () => {
+    if (!state.isPushingLikes) {
+      els.closeLikesModal.classList.add('hidden');
+    }
+  };
+  els.btnCloseLikesCancelX.addEventListener('click', cancelCloseLikesModal);
+  els.btnCloseLikesCancel.addEventListener('click', cancelCloseLikesModal);
+  els.btnCloseWithoutPush.addEventListener('click', () => {
+    sdkPlayer.disconnect();
+    invoke('force_close_app').catch(() => {});
+  });
+  els.btnPushAndClose.addEventListener('click', async () => {
+    els.btnPushAndClose.disabled = true;
+    els.btnCloseWithoutPush.disabled = true;
+    els.btnPushAndClose.textContent = 'Pushing...';
+    const ok = await pushPendingLikesToSpotify();
+    if (ok) {
+      sdkPlayer.disconnect();
+      invoke('force_close_app').catch(() => {});
+    } else {
+      els.btnPushAndClose.disabled = false;
+      els.btnCloseWithoutPush.disabled = false;
+      els.btnPushAndClose.textContent = 'Push & Close';
+    }
+  });
 
   els.btnCloseMixes.addEventListener('click', () => {
     els.mixesModal.classList.add('hidden');
