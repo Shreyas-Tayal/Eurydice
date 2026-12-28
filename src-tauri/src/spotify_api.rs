@@ -542,6 +542,16 @@ impl SpotifyApi {
         Ok(tracks)
     }
 
+    /// Lightweight URI-only lookup for Liked Songs (avoids sending full TrackItem objects over IPC at startup).
+    pub async fn get_liked_uris(
+        &self,
+        client_id: &str,
+        force_refresh: bool,
+    ) -> Result<Vec<String>, String> {
+        let tracks = self.get_liked_songs(client_id, force_refresh).await?;
+        Ok(tracks.into_iter().map(|t| t.uri).collect())
+    }
+
     /// Respects Spotify Personal-tier limit: max 10 results per type per request, with offset pagination.
     pub async fn search(
         &self,

@@ -130,8 +130,8 @@ function isTrackLikePending(uri) {
   return state.pendingLikes.has(uri) || state.pendingUnlikes.has(uri);
 }
 
-const ICON_LIKED_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
-const ICON_UNLIKED_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
+const ICON_LIKED_SVG = `<svg width="16" height="16" aria-hidden="true"><use href="#icon-heart-filled"/></svg>`;
+const ICON_UNLIKED_SVG = `<svg width="16" height="16" aria-hidden="true"><use href="#icon-heart-outline"/></svg>`;
 
 function applyLikeButtonState(btn, uri) {
   if (!btn || !uri) return;
@@ -288,8 +288,9 @@ async function pushPendingLikesToSpotify() {
 
   try {
     const freshTracks = await invoke('push_liked_changes', { addUris, removeUris });
-    state.serverLikedTracks = freshTracks;
     state.serverLikedUris = new Set(freshTracks.map((t) => t.uri));
+    state.serverLikedTracks =
+      state.activeView === 'playlist' && state.activePlaylistId === 'liked' ? freshTracks : [];
     state.pendingLikes.clear();
     state.pendingUnlikes.clear();
     savePendingLikesToStorage();
@@ -338,9 +339,9 @@ function openCloseLikesModal() {
 
 async function loadLikedSongsIndex(forceRefresh = false) {
   try {
-    const tracks = await invoke('get_liked_songs', { forceRefresh });
-    state.serverLikedTracks = tracks;
-    state.serverLikedUris = new Set(tracks.map((t) => t.uri));
+    // Fetch only URIs (not full TrackItem objects) so JS heap stays tiny at startup
+    const uris = await invoke('get_liked_uris', { forceRefresh });
+    state.serverLikedUris = new Set(uris);
     // Reconcile any staged changes that Spotify already matches
     for (const uri of Array.from(state.pendingLikes.keys())) {
       if (state.serverLikedUris.has(uri)) state.pendingLikes.delete(uri);
@@ -600,9 +601,11 @@ async function loadLibrary(forceRefresh) {
     const playlists = await invoke('get_playlists', { forceRefresh });
     state.playlists = playlists;
     renderSidebarPlaylists();
-    renderHomePage();
+    if (state.activeView === 'home') {
+      renderHomePage();
+    }
     updateViewVisibility();
-    // Pull Liked Songs index in background so heart/check indicators work across every view
+    // Pull lightweight URI-only Liked Songs index in background so heart indicators work everywhere
     loadLikedSongsIndex(false);
   } catch (err) {
     showToast(`Failed loading playlists: ${err}`, 'error');
@@ -1635,6 +1638,10 @@ function updateViewVisibility() {
   if (v !== 'playlist' && els.trackList.childElementCount > 0) {
     els.trackList.innerHTML = '';
     state.virtualRangeKey = '';
+  }
+  if (v !== 'playlist' || state.activePlaylistId !== 'liked') {
+    // Free full Liked Songs track objects whenever not viewing Liked Songs (keep only lightweight URI Set)
+    state.serverLikedTracks = [];
   }
   if (v !== 'artist' && els.artistContent.childElementCount > 0) {
     els.artistContent.innerHTML = '';

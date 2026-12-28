@@ -157,6 +157,18 @@ async fn get_liked_songs(
 }
 
 #[tauri::command]
+async fn get_liked_uris(
+    force_refresh: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let settings = state.settings.read().await.clone();
+    state
+        .api
+        .get_liked_uris(&settings.client_id, force_refresh)
+        .await
+}
+
+#[tauri::command]
 async fn push_liked_changes(
     add_uris: Vec<String>,
     remove_uris: Vec<String>,
@@ -327,6 +339,7 @@ pub fn run() {
             get_playlists,
             get_playlist_tracks,
             get_liked_songs,
+            get_liked_uris,
             push_liked_changes,
             set_pending_likes_count,
             force_close_app,

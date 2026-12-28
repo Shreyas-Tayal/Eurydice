@@ -7,7 +7,7 @@ fn main() {
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--autoplay-policy=no-user-gesture-required --disable-gpu --disable-accelerated-video-decode --disable-extensions --disable-background-networking --disable-spell-checking --disable-speech-api --js-flags=--max-old-space-size=96",
+            "--autoplay-policy=no-user-gesture-required --disable-gpu --disable-accelerated-video-decode --disable-extensions --disable-background-networking --disable-spell-checking --disable-speech-api --disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints --js-flags=--max-old-space-size=64",
         );
     }
 
