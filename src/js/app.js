@@ -658,10 +658,15 @@ function enterBackgroundHibernate() {
   }
   setShellVoidAmbient();
   ambientBannerSeq++;
+  nowTintSeq++;
   els.nowArt.innerHTML = '';
   lastNowArtUrl = null;
+  if (els.appShell) {
+    els.appShell.style.removeProperty('--now-tint-a');
+    els.appShell.style.removeProperty('--now-tint-b');
+  }
   if (els.playerBar) {
-    els.playerBar.classList.remove('is-playing');
+    els.playerBar.classList.remove('has-now-tint', 'is-playing');
   }
   closeQueuePopover();
 
@@ -1097,7 +1102,7 @@ function setupFramelessWindowControls() {
 
 async function init() {
   if (!IS_TAURI) {
-    document.body.classList.add('is-web-preview');
+    document.body.classList.add('is-web-preview', 'gpu-accelerated');
   }
   applyTheme(state.theme);
   if (IS_TAURI) {
@@ -1178,6 +1183,7 @@ async function bootstrap() {
     if (IS_TAURI && typeof info?.gpu_enabled === 'boolean') {
       state.gpuEnabledAtLaunch = info.gpu_enabled;
       state.gpuEnabled = info.gpu_enabled;
+      document.body.classList.toggle('gpu-accelerated', Boolean(info.gpu_enabled));
     }
     els.inputClientId.value = info.client_id || '';
     els.inputDeviceName.value = info.device_name || (IS_TAURI ? 'Eurydice' : 'Eurydice Web');
@@ -2496,7 +2502,11 @@ function renderHeroPlayButton() {
 const PREBLUR_CACHE_MAX = 24;
 const preblurCache = new Map();
 let ambientBannerSeq = 0;
+let nowTintSeq = 0;
 let lastNowArtUrl = null;
+let lastRenderedView = null;
+let lastPlaylistParallax = 0;
+let lastAlbumParallax = 0;
 
 function formatCssUrl(url) {
   return `url("${String(url).replace(/"/g, '\\"')}")`;
@@ -2511,13 +2521,21 @@ function getCachedPreblur(imageUrl, mode) {
   return hit;
 }
 
+function isGpuVisualMode() {
+  return Boolean(!IS_TAURI || state.gpuEnabledAtLaunch);
+}
+
 function preblurCoverArt(imageUrl) {
   if (!imageUrl) return Promise.resolve(null);
-  const cached = getCachedPreblur(imageUrl, 'ambient');
+  const gpu = isGpuVisualMode();
+  const modeKey = gpu ? 'ambient-hd' : 'ambient';
+  const cached = getCachedPreblur(imageUrl, modeKey);
   if (cached) return Promise.resolve(cached);
 
-  const key = `ambient|${imageUrl}`;
-  const fetchUrl = toSmallThumb(imageUrl) || imageUrl;
+  const key = `${modeKey}|${imageUrl}`;
+  const fetchUrl = gpu
+    ? toMediumCover(imageUrl) || imageUrl
+    : toSmallThumb(imageUrl) || imageUrl;
 
   return new Promise((resolve) => {
     const img = new Image();
@@ -2530,8 +2548,10 @@ function preblurCoverArt(imageUrl) {
       img.onerror = null;
       let canvas = null;
       try {
-        const size = 28;
-        const pad = 4;
+        // GPU mode renders a detailed 192x192 soft-focus banner so artwork textures/shapes show
+        // through; software mode uses an ultra-light 28x28 color wash.
+        const size = gpu ? 192 : 28;
+        const pad = gpu ? 18 : 4;
         canvas = document.createElement('canvas');
         canvas.width = size;
         canvas.height = size;
@@ -2542,24 +2562,28 @@ function preblurCoverArt(imageUrl) {
         }
         ctx.fillStyle = '#0e0e12';
         ctx.fillRect(0, 0, size, size);
-        ctx.filter = 'blur(2.5px) saturate(1.55) brightness(0.52)';
+        ctx.filter = gpu
+          ? 'blur(6px) saturate(1.42) brightness(0.60)'
+          : 'blur(2.5px) saturate(1.55) brightness(0.52)';
         ctx.drawImage(img, -pad, -pad, size + pad * 2, size + pad * 2);
 
-        // Compute average cover tint RGB (0.02 ms on 28x28) so .track-list can use an opaque
-        // matching solid background for fast software blit-scrolling.
-        const pixels = ctx.getImageData(4, 4, size - 8, size - 8).data;
+        // Compute average cover tint RGB (strided on 192x192 for <0.05 ms)
+        const margin = gpu ? 24 : 4;
+        const pixels = ctx.getImageData(margin, margin, size - margin * 2, size - margin * 2).data;
+        const step = gpu ? 32 : 4;
         let rSum = 0;
         let gSum = 0;
         let bSum = 0;
-        const count = pixels.length / 4;
-        for (let i = 0; i < pixels.length; i += 4) {
+        let count = 0;
+        for (let i = 0; i < pixels.length; i += step) {
           rSum += pixels[i];
           gSum += pixels[i + 1];
           bSum += pixels[i + 2];
+          count++;
         }
         const tintRgb = `${Math.round(rSum / count)}, ${Math.round(gSum / count)}, ${Math.round(bSum / count)}`;
 
-        const result = { dataUrl: canvas.toDataURL('image/jpeg', 0.78), tintRgb };
+        const result = { dataUrl: canvas.toDataURL('image/jpeg', gpu ? 0.82 : 0.78), tintRgb };
         if (preblurCache.size >= PREBLUR_CACHE_MAX) {
           const oldest = preblurCache.keys().next().value;
           if (oldest) preblurCache.delete(oldest);
@@ -2586,14 +2610,98 @@ function preblurCoverArt(imageUrl) {
   });
 }
 
-function setShellVoidAmbient({ bannerVal = null, isLiked = false } = {}) {
+function extractNowPlayingPalette(imageUrl) {
+  if (!imageUrl) return Promise.resolve(null);
+  const cached = getCachedPreblur(imageUrl, 'now-tint');
+  if (cached) return Promise.resolve(cached);
+
+  const key = `now-tint|${imageUrl}`;
+  const fetchUrl = toSmallThumb(imageUrl) || imageUrl;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (!fetchUrl.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.decoding = 'async';
+    img.onload = () => {
+      img.onload = null;
+      img.onerror = null;
+      let canvas = null;
+      try {
+        const size = 16;
+        canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.filter = 'saturate(1.45) brightness(0.95)';
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+
+        let rA = 0, gA = 0, bA = 0, cA = 0;
+        let rB = 0, gB = 0, bB = 0, cB = 0;
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const idx = (y * size + x) * 4;
+            if (x < size / 2) {
+              rA += data[idx]; gA += data[idx + 1]; bA += data[idx + 2]; cA++;
+            } else {
+              rB += data[idx]; gB += data[idx + 1]; bB += data[idx + 2]; cB++;
+            }
+          }
+        }
+        const palette = {
+          rgbA: `${Math.round(rA / cA)}, ${Math.round(gA / cA)}, ${Math.round(bA / cA)}`,
+          rgbB: `${Math.round(rB / cB)}, ${Math.round(gB / cB)}, ${Math.round(bB / cB)}`,
+        };
+        if (preblurCache.size >= PREBLUR_CACHE_MAX) {
+          const oldest = preblurCache.keys().next().value;
+          if (oldest) preblurCache.delete(oldest);
+        }
+        preblurCache.set(key, palette);
+        resolve(palette);
+      } catch {
+        resolve(null);
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        img.src = '';
+      }
+    };
+    img.onerror = () => {
+      img.onload = null;
+      img.onerror = null;
+      img.src = '';
+      resolve(null);
+    };
+    img.src = fetchUrl;
+  });
+}
+
+function setShellVoidAmbient({ bannerVal = null, tintRgb = null, isLiked = false } = {}) {
   if (!els.appShell) return;
   if (bannerVal && !isLiked) {
     els.appShell.style.setProperty('--void-banner-img', bannerVal);
+    if (tintRgb) {
+      els.appShell.style.setProperty('--void-page-rgb', tintRgb);
+    } else {
+      els.appShell.style.removeProperty('--void-page-rgb');
+    }
     els.appShell.classList.add('has-void-banner');
     els.appShell.classList.remove('is-liked-void');
   } else {
     els.appShell.style.removeProperty('--void-banner-img');
+    if (isLiked) {
+      els.appShell.style.setProperty('--void-page-rgb', '244, 63, 94');
+    } else {
+      els.appShell.style.removeProperty('--void-page-rgb');
+    }
     els.appShell.classList.remove('has-void-banner');
     els.appShell.classList.toggle('is-liked-void', Boolean(isLiked));
   }
@@ -2630,10 +2738,10 @@ function applyPageAmbientCover(imageUrl, { targetView, heroEl }) {
       targetView.classList.add('has-page-banner');
       targetView.classList.remove('is-liked-page');
     }
-    setShellVoidAmbient({ bannerVal });
+    setShellVoidAmbient({ bannerVal, tintRgb: result.tintRgb || null });
   };
 
-  const cached = getCachedPreblur(imageUrl, 'ambient');
+  const cached = getCachedPreblur(imageUrl, isGpuVisualMode() ? 'ambient-hd' : 'ambient');
   if (cached) {
     applyVal(cached);
   } else {
@@ -2666,10 +2774,13 @@ function renderHero(meta, tracks) {
     img.src = resolveCoverUrl(meta.image_url, 'hero', meta.thumb_url);
     img.alt = meta.name || '';
     els.heroCover.appendChild(img);
-    applyPageAmbientCover(meta.thumb_url || meta.image_url, {
-      targetView: els.playlistView,
-      heroEl: els.playlistHero,
-    });
+    applyPageAmbientCover(
+      isGpuVisualMode() ? meta.image_url : meta.thumb_url || meta.image_url,
+      {
+        targetView: els.playlistView,
+        heroEl: els.playlistHero,
+      }
+    );
   } else {
     ambientBannerSeq++;
     els.heroCover.textContent = meta?.isLiked ? '' : '♪';
@@ -2771,6 +2882,11 @@ function renderTrackList(resetScroll = false) {
     if (els.playlistHero) {
       els.playlistHero.classList.remove('is-compact');
     }
+    if (els.playlistView) {
+      els.playlistView.classList.remove('is-scrolled');
+      els.playlistView.style.setProperty('--banner-parallax', '0px');
+      lastPlaylistParallax = 0;
+    }
   }
   state.virtualRangeKey = '';
   renderVirtualTrackWindow(true);
@@ -2786,11 +2902,13 @@ function updateHeroCompactOnScroll() {
     const overflow = els.trackList.scrollHeight - els.trackList.clientHeight;
     if (overflow > 220) {
       els.playlistHero.classList.add('is-compact');
+      els.playlistView?.classList.add('is-scrolled');
       // Mount the few newly revealed rows after transition frees ~200px (incremental, no rebuild)
       window.setTimeout(() => renderVirtualTrackWindow(false), 210);
     }
   } else if (isCompact && st < 16) {
     els.playlistHero.classList.remove('is-compact');
+    els.playlistView?.classList.remove('is-scrolled');
     window.setTimeout(() => renderVirtualTrackWindow(false), 210);
   }
 }
@@ -2799,8 +2917,7 @@ let trackRowPool = []; // Reusable DOM row pool — zero createElement/remove du
 let trackPoolSignature = '';
 let lastVirtualPlayingUri = '';
 let lastVirtualIsPlaying = false;
-let lastTrackScrollTop = 0;
-let lastTrackScrollAt = 0;
+let trackScrollSamples = []; // { t, st } over last ~160ms for sustained fling detection
 let isFastTrackScrolling = false;
 let trackScrollSettleTimer = null;
 let trackScrollHudHideTimer = null;
@@ -2851,8 +2968,7 @@ function resetFastScrollMorph() {
   trackScrollSettleTimer = null;
   trackScrollHudHideTimer = null;
   isFastTrackScrolling = false;
-  lastTrackScrollTop = 0;
-  lastTrackScrollAt = 0;
+  trackScrollSamples = [];
   els.trackList?.classList.remove('is-fast-scrolling');
   document.getElementById('track-scroll-hud')?.classList.remove('visible');
 }
@@ -3512,12 +3628,32 @@ function handleRestoreOriginalOrder() {
 
 function updateViewVisibility() {
   const v = state.activeView;
+  const viewChanged = v !== lastRenderedView;
+  lastRenderedView = v;
+
   els.homeView.classList.toggle('hidden', v !== 'home');
   if (els.moodsView) els.moodsView.classList.toggle('hidden', v !== 'moods');
   els.playlistView.classList.toggle('hidden', v !== 'playlist');
   els.searchView.classList.toggle('hidden', v !== 'search');
   els.artistView.classList.toggle('hidden', v !== 'artist');
   els.albumView.classList.toggle('hidden', v !== 'album');
+
+  if (viewChanged && isGpuVisualMode()) {
+    const viewMap = {
+      home: els.homeView,
+      moods: els.moodsView,
+      playlist: els.playlistView,
+      search: els.searchView,
+      artist: els.artistView,
+      album: els.albumView,
+    };
+    const activeEl = viewMap[v];
+    if (activeEl) {
+      activeEl.classList.remove('view-entering');
+      void activeEl.offsetWidth;
+      activeEl.classList.add('view-entering');
+    }
+  }
   els.navHome.classList.toggle('active', v === 'home' || v === 'moods');
   els.navSidebarHome?.classList.toggle('active', v === 'home' || v === 'moods');
   els.navSearch.classList.toggle('active', v === 'search');
@@ -3747,6 +3883,11 @@ async function openAlbumPage(albumId, recordHistory = true) {
 function renderAlbumPage(detail) {
   const { album, tracks } = detail;
   els.albumContent.innerHTML = '';
+  els.albumContent.scrollTop = 0;
+  if (els.albumView) {
+    els.albumView.style.setProperty('--banner-parallax', '0px');
+    lastAlbumParallax = 0;
+  }
   const frag = document.createDocumentFragment();
 
   const hero = document.createElement('div');
@@ -4994,6 +5135,27 @@ function renderNowPlayingMeta() {
       img.src = resolvedNowArt;
       img.alt = '';
       els.nowArt.appendChild(img);
+      const seq = ++nowTintSeq;
+      const applyPalette = (pal) => {
+        if (seq !== nowTintSeq || state.isHibernated) return;
+        if (pal && els.appShell) {
+          els.appShell.style.setProperty('--now-tint-a', pal.rgbA);
+          els.appShell.style.setProperty('--now-tint-b', pal.rgbB);
+          els.playerBar?.classList.add('has-now-tint');
+        } else if (els.appShell) {
+          els.appShell.style.removeProperty('--now-tint-a');
+          els.appShell.style.removeProperty('--now-tint-b');
+          els.playerBar?.classList.remove('has-now-tint');
+        }
+      };
+      const cachedPal = getCachedPreblur(nextArtUrl, 'now-tint');
+      if (cachedPal) applyPalette(cachedPal);
+      else extractNowPlayingPalette(nextArtUrl).then(applyPalette);
+    } else {
+      nowTintSeq++;
+      els.appShell?.style.removeProperty('--now-tint-a');
+      els.appShell?.style.removeProperty('--now-tint-b');
+      els.playerBar?.classList.remove('has-now-tint');
     }
   }
   if (els.btnNowLike) {
@@ -5249,12 +5411,19 @@ function bindEvents() {
     () => {
       const now = performance.now();
       const st = els.trackList.scrollTop || 0;
-      const dt = Math.max(1, now - lastTrackScrollAt);
-      const speedPxPerSec = lastTrackScrollAt > 0 ? (Math.abs(st - lastTrackScrollTop) / dt) * 1000 : 0;
-      lastTrackScrollTop = st;
-      lastTrackScrollAt = now;
+      trackScrollSamples.push({ t: now, st });
+      while (trackScrollSamples.length > 1 && now - trackScrollSamples[0].t > 160) {
+        trackScrollSamples.shift();
+      }
+      const oldest = trackScrollSamples[0];
+      const windowDt = now - oldest.t;
+      const windowDist = Math.abs(st - oldest.st);
+      // Require sustained high-speed fling (>750px / ~14 songs within 160ms, or single huge jump like scrollbar drag)
+      const isSustainedFling =
+        state.filteredTracks.length > 35 &&
+        ((windowDt >= 60 && windowDist > 750) || windowDist > 1200);
 
-      if (state.filteredTracks.length > 35 && speedPxPerSec > 1800) {
+      if (isSustainedFling) {
         if (!isFastTrackScrolling) {
           isFastTrackScrolling = true;
           els.trackList.classList.add('is-fast-scrolling');
@@ -5275,7 +5444,27 @@ function bindEvents() {
         virtualScrollRaf = 0;
         updateHeroCompactOnScroll();
         renderVirtualTrackWindow(false);
+        if (isGpuVisualMode() && els.playlistView) {
+          const shift = -Math.min(90, Math.round((els.trackList.scrollTop || 0) * 0.22));
+          if (shift !== lastPlaylistParallax) {
+            lastPlaylistParallax = shift;
+            els.playlistView.style.setProperty('--banner-parallax', `${shift}px`);
+          }
+        }
       });
+    },
+    { passive: true }
+  );
+
+  els.albumContent?.addEventListener(
+    'scroll',
+    () => {
+      if (!isGpuVisualMode() || !els.albumView) return;
+      const shift = -Math.min(90, Math.round((els.albumContent.scrollTop || 0) * 0.22));
+      if (shift !== lastAlbumParallax) {
+        lastAlbumParallax = shift;
+        els.albumView.style.setProperty('--banner-parallax', `${shift}px`);
+      }
     },
     { passive: true }
   );

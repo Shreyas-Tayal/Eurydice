@@ -842,7 +842,7 @@ body.is-web-preview .form-row-2 {
   padding: 4px 6px 5px;
   background:
     radial-gradient(ellipse 320px 44% at 142px 8%, rgba(var(--accent-rgb), 0.24) 0%, transparent 74%),
-    radial-gradient(ellipse 300px 40% at 142px 94%, rgba(var(--accent-rgb), 0.18) 0%, transparent 76%),
+    radial-gradient(ellipse 380px 36% at 150px 98%, rgba(var(--now-tint-a, var(--accent-rgb)), 0.28) 0%, transparent 76%),
     color-mix(in srgb, var(--bg-base) 76%, black);
 }
 .app-shell::before {
@@ -1217,14 +1217,134 @@ body.is-web-preview .form-row-2 {
 #playlist-view.is-liked-page .playlist-hero.is-liked-banner {
   background: transparent;
 }
+/* Seamless scrolled playlist header (no stacked horizontal color bands) */
 #playlist-view.has-page-banner .playlist-hero.is-compact,
 #playlist-view.is-liked-page .playlist-hero.is-compact {
-  background: rgba(var(--bg-base-rgb), 0.84);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: transparent;
+  border-bottom: none;
 }
-#playlist-view.has-page-banner .track-list-header,
-#playlist-view.is-liked-page .track-list-header {
+#playlist-view.has-page-banner.is-scrolled::after {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--bg-base-rgb), 0.24) 0%,
+    color-mix(in srgb, var(--tracklist-bg) 72%, transparent) 110px,
+    var(--tracklist-bg) 172px,
+    var(--tracklist-bg) 100%
+  );
+}
+#playlist-view.is-liked-page.is-scrolled::after {
+  background:
+    radial-gradient(ellipse 68% 34% at 14% 0%, rgba(var(--accent-rgb), 0.22) 0%, transparent 72%),
+    radial-gradient(ellipse 66% 34% at 86% 4%, rgba(244, 63, 94, 0.24) 0%, transparent 72%),
+    linear-gradient(
+      180deg,
+      rgba(46, 18, 36, 0.28) 0%,
+      color-mix(in srgb, var(--tracklist-bg) 78%, transparent) 110px,
+      var(--tracklist-bg) 172px,
+      var(--tracklist-bg) 100%
+    );
+}
+#playlist-view.has-page-banner .track-header,
+#playlist-view.is-liked-page .track-header {
   border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+/* ============================================================================
+   GPU-Accelerated Visual Tier (active when Hardware Acceleration is ON / Web)
+   ============================================================================ */
+/* #3 — Detailed 192x192 soft-focus banners & seamless full-page bleed through tracklist */
+body.gpu-accelerated #playlist-view.has-page-banner .track-list,
+body.gpu-accelerated #playlist-view.is-liked-page .track-list {
+  background: transparent;
+}
+body.gpu-accelerated #playlist-view.has-page-banner::after,
+body.gpu-accelerated #album-view.has-page-banner::after {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--bg-base-rgb), 0.10) 0%,
+    rgba(var(--bg-base-rgb), 0.42) 280px,
+    rgba(var(--bg-base-rgb), 0.72) 560px,
+    rgba(var(--bg-base-rgb), 0.88) 85%,
+    rgba(var(--bg-base-rgb), 0.94) 100%
+  );
+}
+body.gpu-accelerated #playlist-view.has-page-banner.is-scrolled::after {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--bg-base-rgb), 0.22) 0%,
+    rgba(var(--bg-base-rgb), 0.54) 175px,
+    rgba(var(--bg-base-rgb), 0.78) 460px,
+    rgba(var(--bg-base-rgb), 0.92) 100%
+  );
+}
+body.gpu-accelerated #playlist-view.is-liked-page::after,
+body.gpu-accelerated #playlist-view.is-liked-page.is-scrolled::after {
+  background:
+    radial-gradient(ellipse 68% 54% at 14% 0%, rgba(var(--accent-rgb), 0.28) 0%, transparent 72%),
+    radial-gradient(ellipse 66% 54% at 86% 6%, rgba(244, 63, 94, 0.30) 0%, transparent 72%),
+    linear-gradient(
+      180deg,
+      rgba(46, 18, 36, 0.26) 0%,
+      rgba(var(--bg-base-rgb), 0.58) 320px,
+      rgba(var(--bg-base-rgb), 0.84) 72%,
+      rgba(var(--bg-base-rgb), 0.94) 100%
+    );
+}
+body.gpu-accelerated #playlist-view.has-page-banner .hero-cover,
+body.gpu-accelerated #album-view.has-page-banner .hero-cover {
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.58),
+    0 0 44px rgba(var(--page-tint-rgb, var(--accent-rgb)), 0.34),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+/* #5 — Subtle GPU card hover lift, artwork zoom & cover glow */
+body.gpu-accelerated .media-card {
+  transition:
+    background 0.18s ease,
+    transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 0.18s ease,
+    box-shadow 0.22s ease;
+}
+body.gpu-accelerated .media-card:hover {
+  transform: translateY(-4px) scale(1.012);
+  border-color: rgba(var(--accent-rgb), 0.30);
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.44),
+    0 0 22px rgba(var(--accent-rgb), 0.14);
+}
+body.gpu-accelerated .media-card-art img {
+  transition: opacity 0.16s ease, transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+body.gpu-accelerated .media-card:hover .media-card-art img {
+  transform: scale(1.045);
+}
+body.gpu-accelerated .player-bar.is-playing .now-art {
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.52),
+    0 0 20px rgba(var(--now-tint-a, var(--accent-rgb)), 0.34);
+}
+
+/* #3 — Smooth GPU view cross-fade transitions */
+@keyframes gpuViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+body.gpu-accelerated .view-pane.view-entering {
+  animation: gpuViewEnter 0.17s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* #4 — Subtle GPU banner parallax on playlist & album scroll */
+body.gpu-accelerated #playlist-view::before,
+body.gpu-accelerated #album-view::before {
+  inset: 0 0 -110px 0;
+  transform: translate3d(0, var(--banner-parallax, 0px), 0);
 }
 
 .playlist-hero {
@@ -2302,20 +2422,28 @@ body.is-web-preview .form-row-2 {
   pointer-events: none;
 }
 
-/* Bottom Player Bar */
+/* Bottom Player Bar — draws palette from Now Playing cover art & blends into void corners */
 .player-bar {
   position: relative;
-  background: linear-gradient(180deg, var(--bg-surface) 0%, var(--bg-bar) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background:
+    radial-gradient(ellipse 38% 160% at 6% 58%, rgba(var(--now-tint-a, var(--accent-rgb)), 0.36) 0%, transparent 72%),
+    radial-gradient(ellipse 44% 150% at 46% 100%, rgba(var(--now-tint-b, var(--now-tint-a, var(--bg-base-rgb))), 0.24) 0%, transparent 74%),
+    radial-gradient(ellipse 34% 160% at 96% 42%, rgba(var(--void-page-rgb, var(--now-tint-b, var(--accent-rgb))), 0.24) 0%, transparent 74%),
+    linear-gradient(180deg, rgba(var(--bg-base-rgb), 0.42) 0%, var(--bg-bar) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 16px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
     0 4px 16px rgba(0, 0, 0, 0.28);
   padding: 0 18px;
   display: grid;
   grid-template-columns: 1fr minmax(280px, 1.4fr) 1fr;
   align-items: center;
   gap: 0;
+  transition: border-color 0.4s ease;
+}
+.player-bar.has-now-tint {
+  border-color: rgba(var(--now-tint-a, 255, 255, 255), 0.20);
 }
 .player-now {
   display: flex;
