@@ -1,0 +1,75 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Tauri NSIS installer & standalone executable
+        run: npm run build
+
+      - name: Collect release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" "release-assets/"
+          Copy-Item "src-tauri/target/release/eurydice.exe" "release-assets/Eurydice-portable-x64.exe"
+          Get-ChildItem release-assets | Select-Object Name, Length
+
+      - name: Resolve tag name
+        id: tag
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "name=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: Eurydice ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          body: |
+            ### Quick Start (Windows 10 / 11)
+            1. Download **`Eurydice_*_x64-setup.exe`** (installer) or **`Eurydice-portable-x64.exe`** (no install needed).
+            2. Launch **Eurydice** — on first launch, click **Open ↗** to create a free personal Spotify Developer app, copy the `127.0.0.1` Redirect URI, paste your **Client ID**, and sign in.
+            3. Requires Spotify Premium (including Student) and Windows Edge WebView2 (pre-installed on Windows 11).
+          files: |
+            release-assets/*.exe

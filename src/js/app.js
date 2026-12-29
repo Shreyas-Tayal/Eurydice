@@ -3366,6 +3366,14 @@ function bindEvents() {
     els.setupRedirectUri.textContent = `http://127.0.0.1:${port}/callback`;
   });
 
+  document.getElementById('btn-open-spotify-dashboard')?.addEventListener('click', async () => {
+    try {
+      await invoke('open_external_url', { url: 'https://developer.spotify.com/dashboard' });
+    } catch (err) {
+      showToast(`${err}`, 'error');
+    }
+  });
+
   els.btnCopyRedirect.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(els.setupRedirectUri.textContent);

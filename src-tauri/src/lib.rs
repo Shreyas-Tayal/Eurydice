@@ -374,6 +374,14 @@ fn window_start_dragging(window: tauri::WebviewWindow) {
     let _ = window.start_dragging();
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Only HTTPS URLs are permitted.".to_string());
+    }
+    open::that(&url).map_err(|e| format!("Failed to open browser: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -486,6 +494,7 @@ pub fn run() {
             window_is_maximized,
             window_close,
             window_start_dragging,
+            open_external_url,
             search_spotify,
             get_artist_detail,
             get_album_detail,

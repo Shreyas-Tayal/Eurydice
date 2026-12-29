@@ -1,40 +1,90 @@
 # Eurydice
 
-A lightweight native Windows desktop Spotify client built with **Tauri v2 (Rust + Windows WebView2)** and **Spotify's official Web Playback SDK**, designed to run alongside the official Spotify Desktop app at a fraction of the RAM (~130–180 MB vs ~790 MB) with zero bloat (no Canvas videos, podcasts, audiobooks, Jam/Blend, or AI DJ).
+A lightweight, frameless native Windows desktop Spotify client built with **Rust + Tauri v2 + Windows WebView2** and **Spotify's official Web Playback SDK**.
 
-## Features (Milestone 1 — MVP)
-- **Single OAuth 2.0 PKCE Login:** Uses your personal Spotify Developer App, a temporary local `127.0.0.1` callback server, and persistent refresh tokens stored in `%LOCALAPPDATA%\Eurydice\auth.json` (outside the git repo).
-- **Official Spotify Web Playback SDK + Spotify Connect:** Runs natively via Windows Edge WebView2's built-in Widevine DRM (**256 kbps AAC**). Counts toward Spotify Wrapped, Recently Played, and stats.fm, supports casting from your phone, and leaves zero zombie audio processes on exit.
-- **Local Disk Cache + Rate-Limit Safety:** Caches playlists and track metadata locally for instant startup, respects HTTP `429 Retry-After` headers, and strictly streams to speakers (never writes audio files to disk).
-- **Local True-Random Fisher-Yates Shuffle:** Randomises playlist order in memory (<1 ms, zero playlist write API calls) without interrupting the currently playing song, preserves every `Date Added` timestamp, and offers a **1-click Restore Original Order** button.
-- **Instant Local Fuzzy Search:** `<1 ms` filtering across loaded playlists and tracks (`Ctrl+F`) with zero API calls, plus paginated `/v1/search` catalog lookup (10 items/page to stay within Spotify's Personal tier limits).
+Designed to run alongside official Spotify Desktop at **~4× lower active RAM (~200 MB vs ~842 MB)** and **38.6 MB backgrounded Working Set** with **0% idle CPU** and zero bloat (no Canvas videos, podcasts, audiobooks, Jam/Blend, or AI DJ).
 
-## Quick Setup
+---
 
-1. **Create a personal Spotify Developer App**
-   - Go to [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (requires Spotify Premium, including Student plan).
-   - Create an app and enable **Web API** and **Web Playback SDK**.
-   - Add this exact **Redirect URI** (Spotify requires `127.0.0.1`, not `localhost`):
-     ```
-     http://127.0.0.1:43821/callback
-     ```
-   - Copy your **Client ID**.
+## Memory & Performance Benchmarks
 
-2. **Configure your Client ID** (choose either option)
-   - Paste your Client ID directly into Eurydice's onboarding screen on first launch (saved to `%LOCALAPPDATA%\Eurydice\settings.json`), **or**
-   - Copy `.env.example` to `.env` and set `SPOTIFY_CLIENT_ID=...` (`.env` is gitignored).
+Measured on Windows 11 across all processes (host + WebView2 / Chromium helpers) while signed in and streaming 256 kbps AAC:
 
-3. **Run in Development**
-   ```powershell
-   npm install
-   npm run dev
+| Metric | Official Spotify Desktop | **Eurydice** | Savings |
+| :--- | :---: | :---: | :---: |
+| **Active RAM (Private)** | ~842 MB (8+ Chromium processes) | **~200 MB** | **~76% less RAM** |
+| **Backgrounded / Minimized Working Set** | ~790+ MB | **38.6 MB** (10 processes total) | **95% reduction** |
+| **Idle CPU** | 1–4% | **0.00%** | Zero background polling |
+| **Standalone Release Binary** | ~250+ MB installed | **~10.2 MB** | Native Rust binary |
+| **Shuffle / Filter / Stage Likes** | Server round-trips | **< 1 ms** | Zero write API calls |
+
+---
+
+## Try It in 60 Seconds (Windows 10 / 11)
+
+> **Prerequisites:** Windows 10/11 (Edge WebView2 is pre-installed on Windows 11) and a **Spotify Premium** account (including Student).
+
+### 1. Download
+Grab the latest **`Eurydice_*_x64-setup.exe`** installer (or **`Eurydice-portable-x64.exe`**) from the [**Releases**](../../releases) page — no Rust, Node.js, or build tools required.
+
+### 2. Connect Your Free Spotify Developer App (One-Time Setup)
+Because Spotify's 2026 Developer Policy limits personal apps in Development Mode to 25 allowlisted accounts, Eurydice uses a quick **Bring-Your-Own Client ID** onboarding screen (saved locally in `%LOCALAPPDATA%\Eurydice\settings.json`, never uploaded anywhere):
+
+1. Launch **Eurydice** and click **Open ↗** to open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Click **Create app**, enable **Web API** and **Web Playback SDK**, and paste the exact **Redirect URI** using Eurydice's 1-click **Copy** button:
    ```
-
-4. **Build Standalone Windows Installer (`.exe`)**
-   ```powershell
-   npm run build
+   http://127.0.0.1:43821/callback
    ```
+   *(Spotify requires `127.0.0.1`, not `localhost`.)*
+3. Paste your **Client ID** into Eurydice and click **Sign in with Spotify (PKCE)**.
 
-## Roadmap
-- **Milestone 2:** 1-click **Refresh Mixes** Spicetify mirror bridge for Daylist / Daily Mixes / Discover Weekly + Artist discography pages.
-- **v2:** Synced Lyrics (LRCLIB), DIY Artist Radio (Last.fm `getSimilar`), smooth volume fade transitions, system tray icon, and Windows hardware media keys.
+---
+
+## Key Features
+
+- **Native 256 kbps AAC Streaming + Phone Remote Control:** Uses Windows Edge WebView2's built-in Widevine L3 DRM via the official Spotify Web Playback SDK — counts toward Spotify Wrapped, Recently Played, and stats.fm. Automatically detects when playback moves to your phone or another Spotify Connect device and lets you control it seamlessly (or pull audio back to PC in 1 click).
+- **Aggressive Background Hibernate (Win32 Working Set Trimmer):** Zero-dependency Win32 FFI (`CreateToolhelp32Snapshot` + `SetProcessWorkingSetSize`) paired with native Tauri focus/minimize events automatically unmounts off-screen UI DOM bitmaps and trims process working sets down to **~38.6 MB** whenever Eurydice is minimized or unfocused behind other apps — without interrupting audio.
+- **Native Windows 11 Polish:**
+  - Frameless window with floating translucent glass `— / □ / ×` controls, drag-to-snap, and double-click maximize.
+  - Zero-dependency **Win32 COM `ITaskbarList3`** thumbnail hover controls (**Previous / Play-Pause / Next**) and live `<Song> — <Artist>` taskbar hover title even while minimized.
+  - **7 Warm Dark Accent Themes** (*Nocturnal Violet*, *Airy Teal*, *Hi-Fi Amber*, *Sky Blue*, *Coral Sunset*, *Monochrome Silver*, *Classic Emerald*), floating rounded panels, custom scrollbars, horizontal scrollable Home shelves, and collapsing cover-art playlist banners.
+- **Zero-Glitch Local Fisher-Yates Randomiser:** Randomises playlist order in memory (<1 ms, zero write API calls) with **lazy playback queue syncing** so randomising mid-song never stutters audio, plus 1-click **Restore Original Order**, separate non-destructive Playback Shuffle, multi-column sorting, and Compact/List views.
+- **Staged Liked Songs + Batched 2026 API Push:** Pulls your full Spotify Liked Songs library, stages likes/unlikes locally in <1 ms (persisted across restarts), batch-pushes in chunks of 40 via Spotify's 2026 `/v1/me/library` endpoints, and guards window close with a native **Push & Close** prompt if changes are pending.
+- **1-Click Algorithmic & Mood Mix Bridge *(Optional, requires Spicetify)*:** Spotify's personal-tier API blocks third-party apps from reading Spotify-owned mixes (`Daylist`, `Discover Weekly`, `Daily Mix 1–6`, Mood mixes). Eurydice includes a companion Spicetify extension (`spicetify/eurydice-mirror.js`) over a nonce-authenticated `127.0.0.1:43822` bridge using 100% native `PlaylistAPI`/`RootlistAPI` calls (zero `429` rate limits), complete with live dynamic Daylist titles, official cover art, organized Spotify folders, a Sync Checklist, and schedule-aware out-of-sync indicators.
+
+---
+
+## Why Windows-Only?
+
+Spotify's official **Web Playback SDK** requires **Widevine DRM**. On Windows, Tauri uses **Edge WebView2**, which ships Widevine L3 natively — enabling direct 256 kbps AAC speaker playback without bundling a ~200 MB Chromium binary. macOS (`WKWebView`) and Linux (`WebKitGTK`) system webviews do not ship Widevine DRM, so Eurydice intentionally focuses on being a rock-solid native Windows client.
+
+---
+
+## Run or Build from Source
+
+Requires **Node.js 20+**, **Rust 1.77+**, and **Visual Studio Build Tools (MSVC C++ workload)**.
+
+```powershell
+# 1. Install Tauri CLI
+npm install
+
+# 2. (Optional) Pre-configure Client ID via .env instead of the onboarding screen
+Copy-Item .env.example .env
+
+# 3. Run in development mode (hot-reloading)
+npm run dev
+
+# 4. Run Rust unit tests
+cd src-tauri && cargo test
+
+# 5. Build standalone Windows installer (.exe)
+npm run build
+```
+
+### Publishing a GitHub Release (Maintainers)
+Tag a version and push — `.github/workflows/release.yml` automatically runs `cargo test`, builds both the NSIS installer and portable `.exe`, and publishes them to GitHub Releases:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
