@@ -571,6 +571,7 @@
                 <button class="col-sort-btn col-dur" type="button" data-col-sort="duration">Time</button>
               </div>
               <div id="track-list" class="track-list"></div>
+              <div id="track-scroll-hud" class="track-scroll-hud" aria-hidden="true"></div>
             </div>
           </div>
 
@@ -977,6 +978,37 @@
               </div>
               <input id="toggle-live-unfocused" class="settings-switch" type="checkbox" />
             </label>
+
+            <label class="settings-toggle-row desktop-only-port">
+              <div class="settings-toggle-copy">
+                <span class="settings-toggle-title">Auto-trim idle memory</span>
+                <span class="settings-toggle-sub">Gently reclaim cold RAM after 60s of inactivity while Eurydice is open.</span>
+              </div>
+              <input id="toggle-idle-trim" class="settings-switch" type="checkbox" />
+            </label>
+
+            <div class="settings-toggle-row settings-select-row desktop-only-port">
+              <div class="settings-toggle-copy">
+                <span class="settings-toggle-title">Hardware acceleration (GPU)</span>
+                <span class="settings-toggle-sub">Smoother scrolling &amp; lower CPU when active; off saves ~150 MB active RAM. Requires restart.</span>
+              </div>
+              <div class="settings-gpu-controls">
+                <button id="btn-restart-for-gpu" class="btn btn-secondary btn-xs hidden" type="button">Restart</button>
+                <input id="toggle-gpu-enabled" class="settings-switch" type="checkbox" aria-label="Hardware acceleration (GPU)" />
+              </div>
+            </div>
+
+            <div class="settings-toggle-row settings-select-row">
+              <div class="settings-toggle-copy">
+                <span class="settings-toggle-title">Cover art quality</span>
+                <span class="settings-toggle-sub">Keep original artwork sharpness or choose Balanced / RAM Saver to reduce image memory.</span>
+              </div>
+              <select id="select-cover-quality" class="settings-inline-select" aria-label="Cover art quality">
+                <option value="high">High (Original)</option>
+                <option value="balanced">Balanced</option>
+                <option value="low">RAM Saver</option>
+              </select>
+            </div>
           </div>
 
           <div class="auth-only-setting settings-section">

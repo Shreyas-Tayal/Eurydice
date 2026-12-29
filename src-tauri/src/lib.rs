@@ -27,6 +27,7 @@ pub struct AppState {
     pub is_minimized: Arc<AtomicBool>,
     pub is_focused: Arc<AtomicBool>,
     pub keep_live_unfocused: Arc<AtomicBool>,
+    pub trim_gen: Arc<AtomicUsize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +38,7 @@ pub struct BootstrapState {
     pub redirect_port: u16,
     pub device_name: String,
     pub volume_percent: u8,
+    pub gpu_enabled: bool,
     pub is_authenticated: bool,
     pub user: Option<UserProfile>,
 }
@@ -61,6 +63,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         redirect_port: settings.redirect_port,
         device_name: settings.device_name.clone(),
         volume_percent: settings.volume_percent,
+        gpu_enabled: settings.gpu_enabled,
         is_authenticated,
         user,
     })
@@ -342,6 +345,29 @@ fn set_live_when_unfocused(enabled: bool, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+async fn set_gpu_enabled(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    let mut settings = state.settings.write().await;
+    settings.gpu_enabled = enabled;
+    state.paths.save_settings(&settings)?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) -> &'static str {
+    if cfg!(debug_assertions) {
+        // Under `tauri dev`, app.restart() tears down the local dev server so the respawned
+        // debug binary hits ERR_CONNECTION_REFUSED. Tell the UI to prompt a dev restart instead.
+        return "dev_mode";
+    }
+    std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+    app.restart();
+}
+
+pub fn read_gpu_enabled_early() -> bool {
+    config::read_gpu_enabled_early()
+}
+
+#[tauri::command]
 fn force_close_app(app: tauri::AppHandle) {
     app.exit(0);
 }
@@ -419,6 +445,7 @@ pub fn run() {
         is_minimized: Arc::new(AtomicBool::new(false)),
         is_focused: Arc::new(AtomicBool::new(true)),
         keep_live_unfocused: Arc::new(AtomicBool::new(false)),
+        trim_gen: Arc::new(AtomicUsize::new(0)),
     };
 
     tauri::Builder::default()
@@ -455,18 +482,33 @@ pub fn run() {
                     let _ = window.emit("eurydice-focused", *focused);
                 }
 
-                // When unfocused (and user didn't opt into keeping unfocused UI live), trim working sets
-                // after 5s (and a second pass at 30s) if still unfocused!
-                if !*focused && prev_focused && !state.keep_live_unfocused.load(Ordering::Relaxed) {
+                if *focused {
+                    // Cancel any active background trim loop immediately on focus
+                    state.trim_gen.fetch_add(1, Ordering::Relaxed);
+                } else if prev_focused && !state.keep_live_unfocused.load(Ordering::Relaxed) {
+                    // Unfocused (and user didn't opt into keeping unfocused UI live):
+                    // trim at 5s, +25s, then periodically every 3 min while still unfocused.
+                    let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                    let trim_gen = state.trim_gen.clone();
                     let focused_flag = state.is_focused.clone();
                     let live_flag = state.keep_live_unfocused.clone();
                     tauri::async_runtime::spawn(async move {
+                        let still_eligible = || {
+                            trim_gen.load(Ordering::Relaxed) == gen
+                                && !focused_flag.load(Ordering::Relaxed)
+                                && !live_flag.load(Ordering::Relaxed)
+                        };
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                        if !focused_flag.load(Ordering::Relaxed) && !live_flag.load(Ordering::Relaxed) {
-                            mem_trim::trim_background_memory();
-                        }
+                        if !still_eligible() { return; }
+                        mem_trim::trim_background_memory();
+
                         tokio::time::sleep(std::time::Duration::from_secs(25)).await;
-                        if !focused_flag.load(Ordering::Relaxed) && !live_flag.load(Ordering::Relaxed) {
+                        if !still_eligible() { return; }
+                        mem_trim::trim_background_memory();
+
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+                            if !still_eligible() { break; }
                             mem_trim::trim_background_memory();
                         }
                     });
@@ -481,17 +523,30 @@ pub fn run() {
                     if minimized {
                         state.is_focused.store(false, Ordering::Relaxed);
                         let _ = window.emit("eurydice-focused", false);
+                        let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                        let trim_gen = state.trim_gen.clone();
                         let min_flag = state.is_minimized.clone();
                         tauri::async_runtime::spawn(async move {
+                            let still_min = || {
+                                trim_gen.load(Ordering::Relaxed) == gen
+                                    && min_flag.load(Ordering::Relaxed)
+                            };
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                            if min_flag.load(Ordering::Relaxed) {
-                                mem_trim::trim_background_memory();
-                            }
+                            if !still_min() { return; }
+                            mem_trim::trim_background_memory();
+
                             tokio::time::sleep(std::time::Duration::from_secs(22)).await;
-                            if min_flag.load(Ordering::Relaxed) {
+                            if !still_min() { return; }
+                            mem_trim::trim_background_memory();
+
+                            loop {
+                                tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+                                if !still_min() { break; }
                                 mem_trim::trim_background_memory();
                             }
                         });
+                    } else {
+                        state.trim_gen.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -511,6 +566,8 @@ pub fn run() {
             push_liked_changes,
             set_pending_likes_count,
             set_live_when_unfocused,
+            set_gpu_enabled,
+            restart_app,
             force_close_app,
             trim_background_memory,
             set_taskbar_playing,
