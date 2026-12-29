@@ -81,6 +81,10 @@ pub struct AlbumSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtistDetail {
     pub artist: ArtistSummary,
+    #[serde(default)]
+    pub top_tracks: Vec<TrackItem>,
+    #[serde(default)]
+    pub liked_tracks: Vec<TrackItem>,
     pub albums: Vec<AlbumSummary>,
 }
 
@@ -770,14 +774,164 @@ impl SpotifyApi {
         })
     }
 
-    /// Fetches artist profile + discography (albums & singles) using Personal-tier allowed endpoints.
+    fn get_cached_liked_by_artist(&self, artist_id: &str, artist_name: &str) -> Vec<TrackItem> {
+        let Some(all_liked) = self.read_cache::<Vec<TrackItem>>("liked_songs.json") else {
+            return Vec::new();
+        };
+        let target_name = artist_name.trim().to_lowercase();
+        all_liked
+            .into_iter()
+            .filter(|t| {
+                t.artist_ids.iter().any(|id| id == artist_id)
+                    || (!target_name.is_empty()
+                        && t.artists.iter().any(|a| a.trim().to_lowercase() == target_name))
+            })
+            .collect()
+    }
+
+    async fn search_tracks_for_artist(
+        &self,
+        client_id: &str,
+        query: &str,
+        artist_id: &str,
+        artist_name_low: &str,
+        offset: u32,
+    ) -> Vec<TrackItem> {
+        let offset_str = offset.to_string();
+        let Ok(url) = reqwest::Url::parse_with_params(
+            &format!("{API_BASE}/search"),
+            &[
+                ("q", query),
+                ("type", "track"),
+                ("limit", "10"),
+                ("offset", offset_str.as_str()),
+            ],
+        ) else {
+            return Vec::new();
+        };
+
+        let Ok(raw) = self
+            .get_json::<RawSearchResponse>(url.as_str(), client_id)
+            .await
+        else {
+            return Vec::new();
+        };
+
+        raw.tracks
+            .map(|p| p.items)
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.into_track_item(None))
+            .filter(|t| {
+                t.artist_ids.iter().any(|id| id == artist_id)
+                    || (!artist_name_low.is_empty()
+                        && t.artists
+                            .iter()
+                            .any(|a| a.trim().to_lowercase() == artist_name_low))
+            })
+            .collect()
+    }
+
+    async fn fetch_artist_top_tracks(
+        &self,
+        client_id: &str,
+        artist_id: &str,
+        artist_name: &str,
+    ) -> Vec<TrackItem> {
+        // 1. Try Spotify's native /artists/{id}/top-tracks?market=from_token first
+        for endpoint in [
+            format!("{API_BASE}/artists/{artist_id}/top-tracks?market=from_token"),
+            format!("{API_BASE}/artists/{artist_id}/top-tracks"),
+        ] {
+            if let Ok(raw) = self.get_json::<RawTopTracksResponse>(&endpoint, client_id).await {
+                let mut seen = std::collections::HashSet::new();
+                let tracks: Vec<TrackItem> = raw
+                    .tracks
+                    .into_iter()
+                    .filter_map(|t| t.into_track_item(None))
+                    .filter(|t| seen.insert(t.uri.clone()))
+                    .take(10)
+                    .collect();
+                if !tracks.is_empty() {
+                    return tracks;
+                }
+            }
+        }
+
+        // 2. Fallback via /v1/search (always allowed on 2026 personal-tier API, sorted by Spotify popularity).
+        //    Plain artist name (no quotes) is far more reliable than `artist:"..."` for single-word names like "Muse".
+        let cleaned = artist_name.replace('"', "").trim().to_string();
+        if cleaned.is_empty() {
+            return Vec::new();
+        }
+        let target_low = cleaned.to_lowercase();
+        let mut results: Vec<TrackItem> = Vec::new();
+        let mut seen_names = std::collections::HashSet::new();
+
+        fn push_unique(
+            results: &mut Vec<TrackItem>,
+            seen_names: &mut std::collections::HashSet<String>,
+            batch: Vec<TrackItem>,
+        ) {
+            for t in batch {
+                if results.len() >= 10 {
+                    break;
+                }
+                let key = t.name.trim().to_lowercase();
+                if seen_names.insert(key) {
+                    results.push(t);
+                }
+            }
+        }
+
+        // Pass A: plain artist name query (page 1 & page 2 if needed)
+        let batch1 = self
+            .search_tracks_for_artist(client_id, &cleaned, artist_id, &target_low, 0)
+            .await;
+        push_unique(&mut results, &mut seen_names, batch1);
+
+        if results.len() < 8 {
+            let batch2 = self
+                .search_tracks_for_artist(client_id, &cleaned, artist_id, &target_low, 10)
+                .await;
+            push_unique(&mut results, &mut seen_names, batch2);
+        }
+
+        // Pass B: unquoted `artist:<name>` filter if plain search still returned < 6 matches
+        if results.len() < 6 {
+            let field_q = format!("artist:{cleaned}");
+            let batch3 = self
+                .search_tracks_for_artist(client_id, &field_q, artist_id, &target_low, 0)
+                .await;
+            push_unique(&mut results, &mut seen_names, batch3);
+        }
+
+        results
+    }
+
+    /// Fetches artist profile, popular tracks, liked songs by this artist, and discography.
     pub async fn get_artist_detail(
         &self,
         client_id: &str,
         artist_id: &str,
     ) -> Result<ArtistDetail, String> {
-        let cache_name = format!("artist_{}.json", sanitize_filename(artist_id));
-        if let Some(cached) = self.read_cache::<ArtistDetail>(&cache_name) {
+        let cache_name = format!("artist_v2_{}.json", sanitize_filename(artist_id));
+        if let Some(mut cached) = self.read_cache::<ArtistDetail>(&cache_name) {
+            // Self-heal if an older cache entry saved empty top_tracks
+            if cached.top_tracks.is_empty() && !cached.albums.is_empty() {
+                let fresh_top = self
+                    .fetch_artist_top_tracks(client_id, &cached.artist.id, &cached.artist.name)
+                    .await;
+                if !fresh_top.is_empty() {
+                    cached.top_tracks = fresh_top;
+                    let mut to_save = cached.clone();
+                    to_save.liked_tracks = Vec::new();
+                    let _ = self.write_cache(&cache_name, &to_save);
+                }
+            }
+            cached.liked_tracks =
+                self.get_cached_liked_by_artist(&cached.artist.id, &cached.artist.name);
             return Ok(cached);
         }
 
@@ -787,6 +941,10 @@ impl SpotifyApi {
         let artist = raw_artist
             .into_summary()
             .ok_or_else(|| "Invalid artist payload from Spotify.".to_string())?;
+
+        let top_tracks = self
+            .fetch_artist_top_tracks(client_id, &artist.id, &artist.name)
+            .await;
 
         // Spotify Personal-tier caps /artists/{id}/albums at limit=10 per request; paginate cleanly.
         let mut seen = std::collections::HashSet::new();
@@ -820,9 +978,21 @@ impl SpotifyApi {
         // Sort newest release first
         albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
 
-        let detail = ArtistDetail { artist, albums };
-        let _ = self.write_cache(&cache_name, &detail);
-        Ok(detail)
+        let cacheable = ArtistDetail {
+            artist: artist.clone(),
+            top_tracks: top_tracks.clone(),
+            liked_tracks: Vec::new(),
+            albums: albums.clone(),
+        };
+        let _ = self.write_cache(&cache_name, &cacheable);
+
+        let liked_tracks = self.get_cached_liked_by_artist(&artist.id, &artist.name);
+        Ok(ArtistDetail {
+            artist,
+            top_tracks,
+            liked_tracks,
+            albums,
+        })
     }
 
     /// Fetches full album metadata and its complete tracklist.
@@ -1176,6 +1346,12 @@ impl RawTrack {
             explicit: self.explicit.unwrap_or(false),
         })
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTopTracksResponse {
+    #[serde(default)]
+    tracks: Vec<RawTrack>,
 }
 
 #[derive(Debug, Deserialize)]

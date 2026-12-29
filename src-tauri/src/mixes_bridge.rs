@@ -304,6 +304,51 @@ pub async fn search_spotify_mixes(
     Ok(payload.discovered)
 }
 
+/// Resolves and mirrors Spotify's official `<Artist> Radio` playlist for a given Spotify artist ID.
+pub async fn load_artist_radio(
+    artist_id: String,
+    artist_name: String,
+) -> Result<RefreshMixesResult, String> {
+    let clean_id = artist_id.trim();
+    if clean_id.is_empty() {
+        return Err("Artist ID is empty.".to_string());
+    }
+    let artist_uri = if clean_id.starts_with("spotify:artist:") {
+        clean_id.to_string()
+    } else {
+        format!("spotify:artist:{clean_id}")
+    };
+    let params = BridgeSyncParams {
+        mode: "artist_radio".to_string(),
+        query: None,
+        target_mix: Some(artist_name.trim().to_string()),
+        target_uri: Some(artist_uri),
+        target_uris: Vec::new(),
+        target_mixes: Vec::new(),
+        keep_open: false,
+    };
+
+    let (payload, duration_ms, closed_spotify) = run_bridge_session(params).await?;
+
+    save_mix_meta_from_payload(&payload);
+
+    if !payload.ok && payload.mirrored.is_empty() {
+        let joined = payload.errors.join("; ");
+        return Err(if joined.is_empty() {
+            "Could not load Artist Radio from Spotify.".to_string()
+        } else {
+            joined
+        });
+    }
+
+    Ok(RefreshMixesResult {
+        mirrored: payload.mirrored,
+        errors: payload.errors,
+        duration_ms,
+        closed_spotify,
+    })
+}
+
 /// Cleanly closes minimized Spotify.exe ONLY if Eurydice launched it during a `keep_open` session.
 pub async fn close_bridge_spotify_if_launched() -> bool {
     if BRIDGE_LAUNCHED_SPOTIFY.swap(false, Ordering::SeqCst) {

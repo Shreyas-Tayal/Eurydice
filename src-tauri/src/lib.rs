@@ -268,6 +268,14 @@ async fn close_bridge_spotify() -> bool {
 }
 
 #[tauri::command]
+async fn load_artist_radio(
+    artist_id: String,
+    artist_name: String,
+) -> Result<RefreshMixesResult, String> {
+    mixes_bridge::load_artist_radio(artist_id, artist_name).await
+}
+
+#[tauri::command]
 async fn start_playback(
     device_id: Option<String>,
     track_uris: Vec<String>,
@@ -610,6 +618,7 @@ pub fn run() {
             discover_spotify_mixes,
             search_spotify_mixes,
             close_bridge_spotify,
+            load_artist_radio,
             start_playback,
             get_remote_playback_state,
             remote_player_command,

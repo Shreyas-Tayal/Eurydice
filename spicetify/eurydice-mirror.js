@@ -1055,6 +1055,112 @@
         return;
       }
 
+      // === MODE 2B: ARTIST_RADIO (resolve Spotify's official <Artist> Radio playlist & mirror it) ===
+      if (mode === "artist_radio") {
+        const artistUri = typeof trigger.target_uri === "string" ? trigger.target_uri.trim() : "";
+        const artistName = typeof trigger.target === "string" ? trigger.target.trim() : "";
+        let radioUri = null;
+
+        // 1. Official Spotify inspiredby-mix seed_to_playlist endpoint (instant & exact)
+        if (artistUri.startsWith("spotify:artist:")) {
+          try {
+            const seedRes = await Spicetify.CosmosAsync.get(
+              `https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/${artistUri}?response-format=json`
+            );
+            const candidate = seedRes?.mediaItems?.[0]?.uri || seedRes?.uri || null;
+            if (typeof candidate === "string" && candidate.startsWith("spotify:playlist:")) {
+              radioUri = candidate;
+            }
+          } catch {}
+        }
+
+        // 2. Fallback: search Spotify Desktop for "<Artist> Radio" playlist
+        if (!radioUri && artistName) {
+          captureGeneralSearchPlaylists = true;
+          const prevRoute = Spicetify.Platform?.History?.location?.pathname || "/";
+          const q = `${artistName} Radio`;
+          await visitRoute(`/search/${encodeURIComponent(q)}/playlists`, 2600);
+          captureGeneralSearchPlaylists = false;
+          if (Spicetify.Platform?.History?.push && prevRoute !== `/search/${encodeURIComponent(q)}/playlists`) {
+            try { Spicetify.Platform.History.push(prevRoute); } catch {}
+          }
+          const wantLow = q.toLowerCase();
+          const allCandidates = Array.from(
+            new Set([
+              ...Array.from(discoveredFromGraphQL.keys()),
+              ...Array.from(discoveredGeneralUris),
+            ])
+          );
+          for (const uri of allCandidates) {
+            if (!uri.startsWith("spotify:playlist:")) continue;
+            const hint = discoveredFromGraphQL.get(uri);
+            const hintName = (hint?.name || "").trim().toLowerCase();
+            if (hintName === wantLow && uri.includes("37i9dQZF1")) {
+              radioUri = uri;
+              break;
+            }
+          }
+          if (!radioUri) {
+            for (const uri of allCandidates) {
+              if (!uri.includes("37i9dQZF1E4")) continue;
+              const meta = await resolvePlaylistMetaNative(uri).catch(() => null);
+              if (meta?.name && meta.name.trim().toLowerCase().includes(artistName.toLowerCase()) && /radio/i.test(meta.name)) {
+                radioUri = uri;
+                break;
+              }
+            }
+          }
+        }
+
+        stopObserver();
+        if (!radioUri) {
+          errors.push(`Could not find Spotify Artist Radio for "${artistName || artistUri}".`);
+        } else {
+          try {
+            const result = await mirrorOnePlaylist(
+              radioUri,
+              null,
+              existingMirrorsByKey,
+              getFolderForName,
+              covers,
+              trackCounts,
+              sourceUris,
+              mirrorIds,
+              displayNames,
+              syncedKeys
+            );
+            if (result) {
+              mirrored.push(result);
+              const meta = await resolvePlaylistMetaNative(radioUri).catch(() => null);
+              const cn = canonicalCleanName(meta?.name || `${artistName} Radio`);
+              const cacheMap = new Map();
+              cacheMap.set(cn.toLowerCase(), { uri: radioUri, name: cn });
+              saveCachedMixSources(cacheMap);
+            } else {
+              errors.push("Artist Radio playlist had no playable tracks.");
+            }
+          } catch (err) {
+            errors.push(err?.message || String(err));
+          }
+        }
+
+        await sleep(1400);
+        const debugInfo = `mode=artist_radio, artist=${artistName}, radioUri=${radioUri || "none"}, mirrored=${mirrored.length}`;
+        await reportDone(trigger.nonce, {
+          ok: mirrored.length > 0,
+          mirrored,
+          errors,
+          covers,
+          track_counts: trackCounts,
+          source_uris: sourceUris,
+          mirror_ids: mirrorIds,
+          display_names: displayNames,
+          synced_keys: syncedKeys,
+          debug: debugInfo,
+        });
+        return;
+      }
+
       // === MODE 3: SINGLE BY EXACT URI (fast direct path — works for any Spotify mood/editorial/mix URL!) ===
       if (mode === "single" && typeof trigger.target_uri === "string" && trigger.target_uri.startsWith("spotify:playlist:")) {
         stopObserver();

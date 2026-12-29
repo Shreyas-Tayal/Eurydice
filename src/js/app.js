@@ -665,6 +665,11 @@ function enterBackgroundHibernate() {
     els.albumView.style.removeProperty('--page-banner-img');
     els.albumView.classList.remove('has-page-banner');
   }
+  if (els.artistView) {
+    els.artistView.style.removeProperty('--page-banner-img');
+    els.artistView.style.removeProperty('--page-tint-rgb');
+    els.artistView.classList.remove('has-page-banner');
+  }
   setShellVoidAmbient();
   ambientBannerSeq++;
   nowTintSeq++;
@@ -730,7 +735,7 @@ function exitBackgroundHibernate() {
     } else if (state.activeView === 'album' && state.activeAlbum) {
       renderAlbumPage(state.activeAlbum);
     } else if (state.activeView === 'artist' && state.activeArtist) {
-      renderArtistPage(state.activeArtist);
+      renderArtistPage(state.activeArtist, { preserveScroll: true });
     } else if (state.activeView === 'search' && state.searchResults) {
       const tracksSection = document.getElementById('search-tracks-section');
       if (tracksSection) renderSearchTracksSection(tracksSection, state.searchResults);
@@ -2531,6 +2536,10 @@ let lastNowArtUrl = null;
 let lastRenderedView = null;
 let lastPlaylistParallax = 0;
 let lastAlbumParallax = 0;
+let lastArtistParallax = 0;
+let artistPopularExpanded = false;
+let artistLikedExpanded = false;
+let artistDiscogTab = 'all';
 
 function formatCssUrl(url) {
   return `url("${String(url).replace(/"/g, '\\"')}")`;
@@ -3717,6 +3726,11 @@ function updateViewVisibility() {
   if (v !== 'artist' && els.artistContent.childElementCount > 0) {
     els.artistContent.innerHTML = '';
   }
+  if (v !== 'artist' && els.artistView) {
+    els.artistView.style.removeProperty('--page-banner-img');
+    els.artistView.style.removeProperty('--page-tint-rgb');
+    els.artistView.classList.remove('has-page-banner');
+  }
   if (v !== 'album' && els.albumContent.childElementCount > 0) {
     els.albumContent.innerHTML = '';
   }
@@ -3734,7 +3748,7 @@ function updateViewVisibility() {
       els.lyricsView.classList.remove('has-page-banner');
     }
   }
-  if (v !== 'playlist' && v !== 'album' && v !== 'lyrics') {
+  if (v !== 'playlist' && v !== 'album' && v !== 'artist' && v !== 'lyrics') {
     ambientBannerSeq++;
     setShellVoidAmbient();
   }
@@ -3805,14 +3819,19 @@ function navigateBack() {
 async function openArtistPage(artistId, recordHistory = true) {
   if (!artistId) return;
   if (recordHistory) pushNavSnapshot();
+  artistPopularExpanded = false;
+  artistLikedExpanded = false;
+  artistDiscogTab = 'all';
   state.activeView = 'artist';
   updateViewVisibility();
   renderSidebarPlaylists();
-  els.artistContent.innerHTML = '<p class="empty-hint">Loading artist discography...</p>';
+  els.artistContent.innerHTML = '<p class="empty-hint">Loading artist...</p>';
 
   try {
     const detail = await invoke('get_artist_detail', { artistId });
     state.activeArtist = detail;
+    for (const t of detail.top_tracks || []) indexTrack(t);
+    for (const t of detail.liked_tracks || []) indexTrack(t);
     renderArtistPage(detail);
   } catch (err) {
     els.artistContent.innerHTML = `<p class="empty-hint">Could not load artist: ${escapeHtml(String(err))}</p>`;
@@ -3820,18 +3839,84 @@ async function openArtistPage(artistId, recordHistory = true) {
   }
 }
 
-function renderArtistPage(detail) {
-  const { artist, albums } = detail;
+function getEffectiveLikedTracksForArtist(detail) {
+  const { artist } = detail;
+  const targetName = (artist?.name || '').trim().toLowerCase();
+  const matchesArtist = (t) =>
+    (Array.isArray(t.artist_ids) && t.artist_ids.includes(artist.id)) ||
+    (targetName && Array.isArray(t.artists) && t.artists.some((a) => a.trim().toLowerCase() === targetName));
+
+  const byUri = new Map();
+  // Newly staged local likes first
+  for (const t of Array.from(state.pendingLikes.values()).reverse()) {
+    if (matchesArtist(t) && !state.pendingUnlikes.has(t.uri)) {
+      byUri.set(t.uri, t);
+    }
+  }
+  // Backend liked_tracks (from full liked_songs.json cache)
+  for (const t of detail.liked_tracks || []) {
+    if (!state.pendingUnlikes.has(t.uri) && !byUri.has(t.uri)) {
+      byUri.set(t.uri, t);
+    }
+  }
+  // Any additional liked tracks already in memory index
+  for (const t of state.trackIndexByUri.values()) {
+    if (matchesArtist(t) && isTrackLiked(t.uri) && !byUri.has(t.uri)) {
+      byUri.set(t.uri, t);
+    }
+  }
+  return Array.from(byUri.values());
+}
+
+function isRecentReleaseDate(dateStr) {
+  if (!dateStr) return false;
+  const parsed = Date.parse(dateStr.length === 4 ? `${dateStr}-01-01` : dateStr);
+  if (Number.isNaN(parsed)) return false;
+  const ageDays = (Date.now() - parsed) / 86_400_000;
+  return ageDays >= -7 && ageDays <= 180;
+}
+
+function formatReleaseDatePretty(dateStr) {
+  if (!dateStr) return '';
+  if (dateStr.length >= 10) return formatAddedDate(dateStr);
+  if (dateStr.length === 7) return formatAddedDate(`${dateStr}-01`).replace(/ 1, /, ' ');
+  return dateStr;
+}
+
+function renderArtistPage(detail, { preserveScroll = false } = {}) {
+  const { artist, albums = [], top_tracks: topTracks = [] } = detail;
+  const prevScroll = preserveScroll ? els.artistContent.scrollTop : 0;
   els.artistContent.innerHTML = '';
+  if (!preserveScroll) {
+    els.artistContent.scrollTop = 0;
+    if (els.artistView) {
+      els.artistView.style.setProperty('--banner-parallax', '0px');
+      lastArtistParallax = 0;
+    }
+  }
   const frag = document.createDocumentFragment();
 
+  // Full-bleed ambient Artist Hero Banner
   const hero = document.createElement('div');
-  hero.className = 'artist-hero';
+  hero.className = 'playlist-hero album-banner-hero artist-banner-hero';
+  if (artist.image_url) {
+    applyPageAmbientCover(artist.image_url, {
+      targetView: els.artistView,
+      heroEl: hero,
+    });
+  } else if (els.artistView) {
+    ambientBannerSeq++;
+    els.artistView.style.removeProperty('--page-banner-img');
+    els.artistView.style.removeProperty('--page-tint-rgb');
+    els.artistView.classList.remove('has-page-banner');
+    setShellVoidAmbient();
+  }
+
   const avatar = document.createElement('div');
-  avatar.className = 'artist-avatar-lg';
+  avatar.className = 'artist-avatar-lg hero-cover';
   if (artist.image_url) {
     const img = document.createElement('img');
-    img.src = artist.image_url;
+    img.src = resolveCoverUrl(artist.image_url, 'hero');
     img.alt = artist.name;
     avatar.appendChild(img);
   } else {
@@ -3844,7 +3929,7 @@ function renderArtistPage(detail) {
     ? `${artist.followers.toLocaleString()} followers`
     : '';
   const genresText = artist.genres?.length ? artist.genres.slice(0, 3).join(' • ') : '';
-  const subParts = [followersText, genresText, `${albums.length} releases`].filter(Boolean);
+  const subParts = [followersText, genresText, `${albums.length} ${albums.length === 1 ? 'release' : 'releases'}`].filter(Boolean);
   meta.innerHTML = `
     <div class="hero-label-row"><span class="hero-type">ARTIST</span></div>
     <h1 class="hero-title">${escapeHtml(artist.name)}</h1>
@@ -3853,50 +3938,286 @@ function renderArtistPage(detail) {
   hero.append(avatar, meta);
   frag.appendChild(hero);
 
-  // Instant <1 ms local library tracks by this artist (zero extra API calls)
-  const libraryMatches = [];
-  for (const t of state.trackIndexByUri.values()) {
-    if (
-      (Array.isArray(t.artist_ids) && t.artist_ids.includes(artist.id)) ||
-      (Array.isArray(t.artists) && t.artists.some((a) => a.toLowerCase() === artist.name.toLowerCase()))
-    ) {
-      libraryMatches.push(t);
+  const body = document.createElement('div');
+  body.className = 'album-body artist-body';
+
+  const likedTracks = getEffectiveLikedTracksForArtist(detail);
+
+  // Action bar: Play Popular + Play Liked
+  const actions = document.createElement('div');
+  actions.className = 'album-hero-actions';
+  const primaryTracks = topTracks.length > 0 ? topTracks : likedTracks;
+  if (primaryTracks.length > 0) {
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'btn btn-primary';
+    playBtn.textContent = topTracks.length > 0 ? '▶ Play Popular' : '▶ Play';
+    playBtn.addEventListener('click', async () => {
+      try {
+        const uris = primaryTracks.map((t) => t.uri);
+        await playTrackUris(uris, 0, 0);
+        setPlayingContext({ type: 'artist', id: artist.id });
+      } catch (err) {
+        showToast(`Playback failed: ${err}`, 'error');
+      }
+    });
+    actions.appendChild(playBtn);
+  }
+  if (likedTracks.length > 0 && topTracks.length > 0) {
+    const playLikedBtn = document.createElement('button');
+    playLikedBtn.type = 'button';
+    playLikedBtn.className = 'btn btn-secondary';
+    playLikedBtn.textContent = `♥ Play Liked (${likedTracks.length})`;
+    playLikedBtn.addEventListener('click', async () => {
+      try {
+        const uris = likedTracks.map((t) => t.uri);
+        await playTrackUris(uris, 0, 0);
+        setPlayingContext({ type: 'artist', id: artist.id });
+      } catch (err) {
+        showToast(`Playback failed: ${err}`, 'error');
+      }
+    });
+    actions.appendChild(playLikedBtn);
+  }
+
+  // Artist Radio button: opens immediately if already synced, or loads from Spotify via Spicetify bridge
+  const radioMatchName = `${(artist.name || '').trim().toLowerCase()} radio`;
+  const existingRadioPl = state.playlists.find((pl) => {
+    const clean = cleanMixTitle(pl.name || '').trim().toLowerCase();
+    return clean === radioMatchName;
+  });
+  if (existingRadioPl) {
+    const openRadioBtn = document.createElement('button');
+    openRadioBtn.type = 'button';
+    openRadioBtn.className = 'btn btn-secondary';
+    openRadioBtn.textContent = '✦ Artist Radio';
+    openRadioBtn.addEventListener('click', () => selectPlaylist(existingRadioPl.id, false));
+    actions.appendChild(openRadioBtn);
+  } else if (IS_TAURI && !state.isDemoMode) {
+    const loadRadioBtn = document.createElement('button');
+    loadRadioBtn.type = 'button';
+    loadRadioBtn.className = 'btn btn-secondary';
+    loadRadioBtn.textContent = '✦ Load Artist Radio';
+    loadRadioBtn.disabled = state.isRefreshingMixes;
+    loadRadioBtn.addEventListener('click', async () => {
+      if (state.isRefreshingMixes) return;
+      state.isRefreshingMixes = true;
+      loadRadioBtn.disabled = true;
+      loadRadioBtn.textContent = 'Loading Radio...';
+      showToast(`Loading ${artist.name} Radio from Spotify...`);
+      try {
+        const prevIds = new Set(state.playlists.map((p) => p.id));
+        const res = await invoke('load_artist_radio', {
+          artistId: artist.id,
+          artistName: artist.name,
+        });
+        await loadLibrary(true);
+        markNewMoodsAdded(prevIds);
+        const foundRadio = state.playlists.find(
+          (pl) => cleanMixTitle(pl.name || '').trim().toLowerCase() === radioMatchName
+        );
+        if (foundRadio) {
+          showToast(`Loaded ${artist.name} Radio!`);
+          await selectPlaylist(foundRadio.id, true);
+        } else {
+          showToast(
+            res?.mirrored?.length
+              ? `Loaded ${res.mirrored[0]}!`
+              : `Loaded ${artist.name} Radio — check your Moods shelf`
+          );
+          if (state.activeView === 'artist' && state.activeArtist) {
+            renderArtistPage(state.activeArtist, { preserveScroll: true });
+          }
+        }
+      } catch (err) {
+        showToast(`Artist Radio error: ${err}`, 'error');
+        loadRadioBtn.disabled = false;
+        loadRadioBtn.textContent = '✦ Load Artist Radio';
+      } finally {
+        state.isRefreshingMixes = false;
+      }
+    });
+    actions.appendChild(loadRadioBtn);
+  }
+
+  if (actions.childElementCount > 0) {
+    body.appendChild(actions);
+  }
+
+  // Latest / New Release Spotlight Card
+  if (albums.length > 0) {
+    const latest = albums[0];
+    const isNew = isRecentReleaseDate(latest.release_date);
+    const spotlight = document.createElement('button');
+    spotlight.type = 'button';
+    spotlight.className = `artist-latest-card${isNew ? ' is-new' : ''}`;
+    spotlight.addEventListener('click', () => openAlbumPage(latest.id));
+
+    const spArt = document.createElement('div');
+    spArt.className = 'artist-latest-art';
+    if (latest.image_url) {
+      const img = document.createElement('img');
+      img.src = resolveCoverUrl(latest.image_url, 'card');
+      img.alt = latest.name;
+      spArt.appendChild(img);
+    } else {
+      spArt.textContent = '♪';
+    }
+
+    const spInfo = document.createElement('div');
+    spInfo.className = 'artist-latest-info';
+    const typeText = (latest.album_type || 'release').replace(/^\w/, (c) => c.toUpperCase());
+    const dateText = formatReleaseDatePretty(latest.release_date);
+    const tracksText = latest.total_tracks
+      ? `${latest.total_tracks} ${latest.total_tracks === 1 ? 'song' : 'songs'}`
+      : '';
+    spInfo.innerHTML = `
+      <span class="artist-latest-badge${isNew ? ' is-new' : ''}">${isNew ? 'New Release' : 'Latest Release'}</span>
+      <div class="artist-latest-title">${escapeHtml(latest.name)}</div>
+      <div class="artist-latest-meta">${escapeHtml([dateText, typeText, tracksText].filter(Boolean).join(' • '))}</div>
+    `;
+
+    const spArrow = document.createElement('span');
+    spArrow.className = 'artist-latest-arrow';
+    spArrow.textContent = '→';
+
+    spotlight.append(spArt, spInfo, spArrow);
+    body.appendChild(spotlight);
+  }
+
+  // Popular Songs section
+  if (topTracks.length > 0) {
+    const popHeader = document.createElement('div');
+    popHeader.className = 'artist-section-head';
+    const popTitle = document.createElement('h2');
+    popTitle.className = 'subview-section-title';
+    popTitle.textContent = 'Popular';
+    popHeader.appendChild(popTitle);
+    body.appendChild(popHeader);
+
+    const uris = topTracks.map((t) => t.uri);
+    const visibleCount = artistPopularExpanded ? topTracks.length : Math.min(5, topTracks.length);
+    const popList = document.createElement('div');
+    popList.className = 'artist-track-group';
+    topTracks.slice(0, visibleCount).forEach((track, idx) => {
+      popList.appendChild(buildSimpleTrackRow(track, idx, uris));
+    });
+    body.appendChild(popList);
+
+    if (topTracks.length > 5) {
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'btn btn-ghost btn-xs artist-see-more-btn';
+      toggleBtn.textContent = artistPopularExpanded ? 'Show less' : `See more (${topTracks.length})`;
+      toggleBtn.addEventListener('click', () => {
+        artistPopularExpanded = !artistPopularExpanded;
+        renderArtistPage(detail, { preserveScroll: true });
+      });
+      body.appendChild(toggleBtn);
     }
   }
 
-  if (libraryMatches.length > 0) {
-    const libTitle = document.createElement('h2');
-    libTitle.className = 'subview-section-title';
-    libTitle.textContent = `In Your Loaded Library (${libraryMatches.length})`;
-    frag.appendChild(libTitle);
+  // Liked Songs by this Artist section
+  if (likedTracks.length > 0) {
+    const likedHeader = document.createElement('div');
+    likedHeader.className = 'artist-section-head';
+    const likedTitle = document.createElement('h2');
+    likedTitle.className = 'subview-section-title artist-liked-title';
+    likedTitle.innerHTML = `<span class="artist-liked-heart">♥</span> Liked Songs <span class="artist-section-count">(${likedTracks.length})</span>`;
+    likedHeader.appendChild(likedTitle);
+    body.appendChild(likedHeader);
 
-    const uris = libraryMatches.map((t) => t.uri);
-    libraryMatches.slice(0, 10).forEach((track, idx) => {
-      const row = buildSimpleTrackRow(track, idx, uris);
-      frag.appendChild(row);
+    const uris = likedTracks.map((t) => t.uri);
+    const visibleCount = artistLikedExpanded ? likedTracks.length : Math.min(5, likedTracks.length);
+    const likedList = document.createElement('div');
+    likedList.className = 'artist-track-group';
+    likedTracks.slice(0, visibleCount).forEach((track, idx) => {
+      likedList.appendChild(buildSimpleTrackRow(track, idx, uris));
     });
+    body.appendChild(likedList);
+
+    if (likedTracks.length > 5) {
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'btn btn-ghost btn-xs artist-see-more-btn';
+      toggleBtn.textContent = artistLikedExpanded ? 'Show less' : `See all ${likedTracks.length} liked songs`;
+      toggleBtn.addEventListener('click', () => {
+        artistLikedExpanded = !artistLikedExpanded;
+        renderArtistPage(detail, { preserveScroll: true });
+      });
+      body.appendChild(toggleBtn);
+    }
   }
 
+  // Discography with All / Albums / Singles & EPs filter pills
+  const onlyAlbums = albums.filter((a) => (a.album_type || '').toLowerCase() === 'album');
+  const onlySingles = albums.filter((a) => (a.album_type || '').toLowerCase() !== 'album');
+
+  const discHead = document.createElement('div');
+  discHead.className = 'artist-section-head artist-discog-head';
   const discTitle = document.createElement('h2');
   discTitle.className = 'subview-section-title';
-  discTitle.textContent = `Discography (${albums.length})`;
-  frag.appendChild(discTitle);
+  discTitle.textContent = 'Discography';
+  discHead.appendChild(discTitle);
 
+  const discGrid = document.createElement('div');
+  discGrid.className = 'card-grid';
+
+  const renderDiscogGrid = (tab) => {
+    artistDiscogTab = tab;
+    discGrid.innerHTML = '';
+    const subset = tab === 'albums' ? onlyAlbums : tab === 'singles' ? onlySingles : albums;
+    if (subset.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'empty-hint';
+      p.textContent = 'No releases in this category.';
+      discGrid.appendChild(p);
+      return;
+    }
+    for (const alb of subset) {
+      discGrid.appendChild(buildAlbumCard(alb));
+    }
+  };
+
+  if (albums.length > 0 && onlyAlbums.length > 0 && onlySingles.length > 0) {
+    const tabsWrap = document.createElement('div');
+    tabsWrap.className = 'artist-discog-tabs';
+    const tabs = [
+      { id: 'all', label: `All (${albums.length})` },
+      { id: 'albums', label: `Albums (${onlyAlbums.length})` },
+      { id: 'singles', label: `Singles & EPs (${onlySingles.length})` },
+    ];
+    for (const t of tabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `artist-discog-tab${artistDiscogTab === t.id ? ' active' : ''}`;
+      btn.textContent = t.label;
+      btn.addEventListener('click', () => {
+        tabsWrap.querySelectorAll('.artist-discog-tab').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        renderDiscogGrid(t.id);
+      });
+      tabsWrap.appendChild(btn);
+    }
+    discHead.appendChild(tabsWrap);
+  }
+
+  body.appendChild(discHead);
   if (albums.length === 0) {
     const p = document.createElement('p');
     p.className = 'empty-hint';
     p.textContent = 'No albums or singles found.';
-    frag.appendChild(p);
+    body.appendChild(p);
   } else {
-    const grid = document.createElement('div');
-    grid.className = 'card-grid';
-    for (const alb of albums) {
-      grid.appendChild(buildAlbumCard(alb));
-    }
-    frag.appendChild(grid);
+    renderDiscogGrid(artistDiscogTab);
+    body.appendChild(discGrid);
   }
 
+  frag.appendChild(body);
   els.artistContent.appendChild(frag);
+  if (preserveScroll) {
+    els.artistContent.scrollTop = prevScroll;
+  }
 }
 
 async function openAlbumPage(albumId, recordHistory = true) {
@@ -4937,7 +5258,7 @@ function applyPlaybackState(pb) {
     } else if (state.activeView === 'album' && state.activeAlbum) {
       renderAlbumPage(state.activeAlbum);
     } else if (state.activeView === 'artist' && state.activeArtist) {
-      renderArtistPage(state.activeArtist);
+      renderArtistPage(state.activeArtist, { preserveScroll: true });
     } else if (state.activeView === 'search' && state.searchResults) {
       const tracksSection = document.getElementById('search-tracks-section');
       if (tracksSection) renderSearchTracksSection(tracksSection, state.searchResults);
@@ -5739,6 +6060,19 @@ function bindEvents() {
       if (shift !== lastAlbumParallax) {
         lastAlbumParallax = shift;
         els.albumView.style.setProperty('--banner-parallax', `${shift}px`);
+      }
+    },
+    { passive: true }
+  );
+
+  els.artistContent?.addEventListener(
+    'scroll',
+    () => {
+      if (!isGpuVisualMode() || !els.artistView) return;
+      const shift = -Math.min(90, Math.round((els.artistContent.scrollTop || 0) * 0.22));
+      if (shift !== lastArtistParallax) {
+        lastArtistParallax = shift;
+        els.artistView.style.setProperty('--banner-parallax', `${shift}px`);
       }
     },
     { passive: true }

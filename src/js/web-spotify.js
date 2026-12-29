@@ -556,9 +556,57 @@ export function createWebSpotifyBackend() {
           apiRequest('GET', `${API_BASE}/artists/${id}`),
           apiRequest('GET', `${API_BASE}/artists/${id}/albums?include_groups=album,single&limit=10`),
         ]);
+        const artist = mapArtist(rawArtist);
+        const albums = (rawAlbums.items || [])
+          .filter(Boolean)
+          .map(mapAlbum)
+          .sort((a, b) => (b.release_date || '').localeCompare(a.release_date || ''));
+
+        let topTracks = [];
+        try {
+          const rawTop = await apiRequest('GET', `${API_BASE}/artists/${id}/top-tracks?market=from_token`);
+          topTracks = (rawTop?.tracks || []).filter(Boolean).map(mapTrack).slice(0, 10);
+        } catch {
+          // Fallback to popularity-sorted plain artist search on personal-tier API
+          const cleanName = artist.name.replace(/"/g, '').trim();
+          const nameLow = cleanName.toLowerCase();
+          const seenNames = new Set();
+          const collectFrom = async (query, offset = 0) => {
+            const rawSearch = await apiRequest(
+              'GET',
+              `${API_BASE}/search?q=${encodeURIComponent(query)}&type=track&limit=10&offset=${offset}`
+            ).catch(() => null);
+            const items = (rawSearch?.tracks?.items || []).filter(Boolean).map(mapTrack);
+            for (const t of items) {
+              if (topTracks.length >= 10) break;
+              if (
+                !(t.artist_ids.includes(artist.id) || t.artists.some((a) => a.toLowerCase() === nameLow))
+              ) {
+                continue;
+              }
+              const k = t.name.toLowerCase();
+              if (!seenNames.has(k)) {
+                seenNames.add(k);
+                topTracks.push(t);
+              }
+            }
+          };
+          await collectFrom(cleanName, 0);
+          if (topTracks.length < 8) await collectFrom(cleanName, 10);
+          if (topTracks.length < 6) await collectFrom(`artist:${cleanName}`, 0);
+        }
+
+        const cachedLiked = memCache.get('liked_songs') || [];
+        const nameLow = artist.name.toLowerCase();
+        const likedTracks = cachedLiked.filter(
+          (t) => t.artist_ids?.includes(artist.id) || t.artists?.some((a) => a.toLowerCase() === nameLow)
+        );
+
         return {
-          artist: mapArtist(rawArtist),
-          albums: (rawAlbums.items || []).filter(Boolean).map(mapAlbum),
+          artist,
+          top_tracks: topTracks,
+          liked_tracks: likedTracks,
+          albums,
         };
       }
 

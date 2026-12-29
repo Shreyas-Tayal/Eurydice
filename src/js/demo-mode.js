@@ -1022,8 +1022,18 @@ export function createDemoBackend() {
 
       case 'get_artist_detail': {
         const artist = artistMap.get(args.artistId) || artists[0];
-        const artistAlbums = albums.filter((a) => a.artist_ids.includes(artist.id));
-        return { artist: { ...artist }, albums: artistAlbums.map((a) => ({ ...a })) };
+        const artistAlbums = albums
+          .filter((a) => a.artist_ids.includes(artist.id))
+          .sort((a, b) => (b.release_date || '').localeCompare(a.release_date || ''));
+        const artistTracks = tracks.filter((t) => t.artist_ids.includes(artist.id));
+        const likedSet = new Set(likedIds);
+        const likedArtistTracks = artistTracks.filter((t) => likedSet.has(t.id));
+        return {
+          artist: { ...artist },
+          top_tracks: artistTracks.slice(0, 10).map((t) => ({ ...t })),
+          liked_tracks: likedArtistTracks.map((t) => ({ ...t })),
+          albums: artistAlbums.map((a) => ({ ...a })),
+        };
       }
 
       case 'get_album_detail': {
