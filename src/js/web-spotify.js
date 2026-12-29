@@ -621,6 +621,9 @@ export function createWebSpotifyBackend() {
           previous: ['POST', 'me/player/previous'],
           seek: ['PUT', 'me/player/seek'],
           volume: ['PUT', 'me/player/volume'],
+          repeat_off: ['PUT', 'me/player/repeat'],
+          repeat_context: ['PUT', 'me/player/repeat'],
+          repeat_track: ['PUT', 'me/player/repeat'],
         };
         const spec = actionMap[args.action];
         if (!spec) throw new Error(`Unknown remote action: ${args.action}`);
@@ -629,6 +632,9 @@ export function createWebSpotifyBackend() {
         if (args.action === 'seek') qs.set('position_ms', String(Math.max(0, Number(args.value || 0))));
         if (args.action === 'volume') {
           qs.set('volume_percent', String(Math.max(0, Math.min(100, Number(args.value || 80)))));
+        }
+        if (args.action.startsWith('repeat_')) {
+          qs.set('state', args.action.replace('repeat_', ''));
         }
         if (args.deviceId) qs.set('device_id', args.deviceId);
         const suffix = qs.toString() ? `?${qs.toString()}` : '';

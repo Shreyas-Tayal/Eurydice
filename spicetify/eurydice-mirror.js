@@ -1,4 +1,4 @@
-// Eurydice Companion Spicetify Extension — Algorithmic & Mood Mix Mirror (v13.4)
+// Eurydice Companion Spicetify Extension — Algorithmic & Mood Mix Mirror (v14.0)
 // Installed to: %APPDATA%\spicetify\Extensions\eurydice-mirror.js
 //
 // Zero public `api.spotify.com` calls (eliminates 429 rate limits completely):
@@ -6,11 +6,12 @@
 // - Clean playlist names (no "(Mirror)" suffix) organized into two Spotify folders:
 //     - "Eurydice Mirrors" for Daylist, Discover Weekly, Release Radar & Daily Mix 1–6
 //     - "Eurydice Moods" for Mood, Genre & Editorial Spotify playlists
-// - Supports 4 modes controlled by Eurydice's temporary 127.0.0.1:43822 bridge:
-//     - "core":     Refreshes Daylist, Discover Weekly & Daily Mix 1–6
-//     - "single":   Refreshes a single playlist by exact `target_uri` or `target` name
-//     - "batch":    Syncs a user-selected checklist (`target_uris` and/or `target_mixes`)
-//     - "discover": Scans Made For You, Spotify's Mood hub & saved Spotify playlists
+// - Supports 5 modes controlled by Eurydice's temporary 127.0.0.1:43822 bridge:
+//     - "core":         Refreshes Daylist, Discover Weekly & Daily Mix 1–6
+//     - "single":       Refreshes a single playlist by exact `target_uri` or `target` name
+//     - "batch":        Syncs a user-selected checklist (`target_uris` and/or `target_mixes`)
+//     - "discover":     Scans Made For You, Spotify's Mood hub & saved Spotify playlists
+//     - "search_mixes": Searches Spotify Desktop's internal search for mood/mix playlists by name
 
 (function EurydiceMirror() {
   const BRIDGE_URL = "http://127.0.0.1:43822";
@@ -24,6 +25,7 @@
   const MOOD_GENRE_SECTION = "/genre/0JQ5DAqbMKFzHmL4tf05da";
   const PERSONALIZED_ID_REGEX = /37i9dQZF1E[A-Za-z0-9]{12}/g;
   const ANY_SPOTIFY_ID_REGEX = /37i9dQZF1[A-Za-z0-9]{13}/g;
+  const ANY_PLAYLIST_URI_REGEX = /(?:spotify:playlist:|\/playlist\/)([A-Za-z0-9]{22})/g;
   const STORAGE_KEY = "eurydice_mix_sources_v1";
   const LEGACY_STORAGE_KEY = "featherplay_mix_sources_v1";
 
@@ -43,16 +45,28 @@
 
   const observedPersonalizedIds = new Set();
   const observedAllSpotifyIds = new Set();
+  const observedSearchPlaylistIds = new Set();
+  let captureGeneralSearchPlaylists = false;
 
   function scanTextForMixIds(text) {
     if (!text || typeof text !== "string") return;
     const pers = text.match(PERSONALIZED_ID_REGEX);
     if (pers) {
-      for (const id of pers) observedPersonalizedIds.add(id);
+      for (const id of pers) {
+        observedPersonalizedIds.add(id);
+        observedAllSpotifyIds.add(id);
+      }
     }
     const all = text.match(ANY_SPOTIFY_ID_REGEX);
     if (all) {
       for (const id of all) observedAllSpotifyIds.add(id);
+    }
+    if (captureGeneralSearchPlaylists) {
+      ANY_PLAYLIST_URI_REGEX.lastIndex = 0;
+      let m;
+      while ((m = ANY_PLAYLIST_URI_REGEX.exec(text)) !== null) {
+        if (m[1]) observedSearchPlaylistIds.add(m[1]);
+      }
     }
   }
 
@@ -170,7 +184,12 @@
       if (!observerActive) return resp;
       try {
         const url = typeof input === "string" ? input : input?.url || "";
-        if (url.includes("pathfinder") || url.includes("home") || url.includes("browse")) {
+        if (
+          url.includes("pathfinder") ||
+          url.includes("home") ||
+          url.includes("browse") ||
+          url.includes("search")
+        ) {
           resp
             .clone()
             .text()
@@ -714,8 +733,11 @@
     }
     isSyncing = true;
     lastHandledNonce = trigger.nonce;
+    activeSessionUntil = Date.now() + 120000;
     observedPersonalizedIds.clear();
     observedAllSpotifyIds.clear();
+    observedSearchPlaylistIds.clear();
+    captureGeneralSearchPlaylists = false;
     startObserver();
 
     const mode = trigger.mode || (trigger.target || trigger.target_uri ? "single" : "core");
@@ -742,6 +764,145 @@
             existingMirrorsByKey.set(key, pl);
           }
         }
+      }
+
+      // === MODE 1B: SEARCH_MIXES (live search Spotify Desktop's playlists for a mood/vibe query) ===
+      if (mode === "search_mixes") {
+        const rawQuery = (trigger.query || "").trim();
+        if (!rawQuery) {
+          stopObserver();
+          await reportDone(trigger.nonce, {
+            ok: true,
+            discovered: [],
+            errors: [],
+            debug: "mode=search_mixes, empty query",
+          });
+          return;
+        }
+
+        captureGeneralSearchPlaylists = true;
+        const encoded = encodeURIComponent(rawQuery);
+        const searchRoutes = [`/search/${encoded}/playlists`];
+        if (!/\bmix\b/i.test(rawQuery)) {
+          searchRoutes.push(`/search/${encodeURIComponent(`${rawQuery} mix`)}/playlists`);
+        }
+
+        for (const route of searchRoutes) {
+          try {
+            if (Spicetify.Platform?.History?.push) {
+              Spicetify.Platform.History.push(route);
+            }
+          } catch {
+            // Non-fatal
+          }
+
+          for (let i = 0; i < 6; i++) {
+            await sleep(320);
+            const mainEl = document.querySelector("main") || document.body;
+            if (mainEl) {
+              const links = mainEl.querySelectorAll('a[href*="/playlist/"]');
+              for (const a of links) {
+                const href = a.getAttribute("href") || "";
+                const m = href.match(/\/playlist\/([A-Za-z0-9]{22})/);
+                if (m?.[1]) {
+                  observedSearchPlaylistIds.add(m[1]);
+                  if (m[1].startsWith("37i9dQZF1")) observedAllSpotifyIds.add(m[1]);
+                }
+              }
+            }
+            if (observedAllSpotifyIds.size >= 16) break;
+          }
+        }
+
+        captureGeneralSearchPlaylists = false;
+        stopObserver();
+
+        // Exclude user's own existing mirror playlists from search results
+        const ownMirrorIds = new Set();
+        for (const pl of allPlaylists) {
+          if (isExistingMirrorPlaylist(pl)) {
+            const pid = extractPlaylistId(pl.uri);
+            if (pid) ownMirrorIds.add(pid);
+          }
+        }
+
+        // Prioritize Spotify personalized/editorial 37i9dQZF1... playlists first, then general matches
+        const orderedIds = [];
+        const seenId = new Set();
+        for (const id of observedPersonalizedIds) {
+          if (!seenId.has(id) && !ownMirrorIds.has(id)) {
+            seenId.add(id);
+            orderedIds.push(id);
+          }
+        }
+        for (const id of observedAllSpotifyIds) {
+          if (!seenId.has(id) && !ownMirrorIds.has(id)) {
+            seenId.add(id);
+            orderedIds.push(id);
+          }
+        }
+        for (const id of observedSearchPlaylistIds) {
+          if (orderedIds.length >= 32) break;
+          if (!seenId.has(id) && !ownMirrorIds.has(id)) {
+            seenId.add(id);
+            orderedIds.push(id);
+          }
+        }
+
+        const uriList = orderedIds.slice(0, 32).map((id) => `spotify:playlist:${id}`);
+        const resolved = await Promise.all(
+          uriList.map(async (uri) => {
+            const meta = await resolvePlaylistMetaNative(uri);
+            return meta ? { uri, ...meta } : null;
+          })
+        );
+
+        const qLower = rawQuery.toLowerCase();
+        const qTokens = qLower.split(/\s+/).filter(Boolean);
+        const scored = [];
+        const seenClean = new Set();
+
+        for (const item of resolved) {
+          if (!item || !item.name) continue;
+          const cleanName = canonicalCleanName(item.name);
+          const key = cleanName.toLowerCase();
+          if (seenClean.has(key)) continue;
+          seenClean.add(key);
+
+          const isOfficial = item.uri.includes("37i9dQZF1");
+          const exactMatch = key.includes(qLower) ? 3 : 0;
+          const tokenMatch = qTokens.filter((t) => key.includes(t)).length;
+          if (!isOfficial && exactMatch === 0 && tokenMatch === 0) continue;
+
+          scored.push({
+            score: (isOfficial ? 10 : 0) + exactMatch * 4 + tokenMatch * 2,
+            data: {
+              uri: item.uri,
+              name: cleanName,
+              mirror_name: cleanName,
+              image_url: item.imageUrl || null,
+              category: classifyMixCategory(cleanName, item.uri),
+            },
+          });
+        }
+
+        scored.sort((a, b) => b.score - a.score || a.data.name.localeCompare(b.data.name));
+        for (const s of scored) discovered.push(s.data);
+
+        const cacheMap = new Map();
+        for (const d of discovered) {
+          cacheMap.set(d.name.toLowerCase(), { uri: d.uri, name: d.name });
+        }
+        if (cacheMap.size > 0) saveCachedMixSources(cacheMap);
+
+        const debugInfo = `mode=search_mixes, query=${rawQuery}, candidates=${uriList.length}, matched=${discovered.length}`;
+        await reportDone(trigger.nonce, {
+          ok: true,
+          discovered,
+          errors,
+          debug: debugInfo,
+        });
+        return;
       }
 
       // === MODE 1: DISCOVER (scan Made For You + Mood hub + Spotify playlists in library) ===
@@ -1020,10 +1181,13 @@
         debug: `mode=${mode}, candidates=${observedPersonalizedIds.size}`,
       });
     } finally {
+      captureGeneralSearchPlaylists = false;
       stopObserver();
       isSyncing = false;
     }
   }
+
+  let activeSessionUntil = 0;
 
   async function pollOnce() {
     if (isSyncing) return;
@@ -1036,8 +1200,11 @@
   async function boot() {
     const ready = await waitForSpicetify();
     if (!ready) return;
-    await pollOnce();
-    setInterval(pollOnce, 2500);
+    while (true) {
+      await pollOnce();
+      const delay = Date.now() < activeSessionUntil ? 900 : 2500;
+      await sleep(delay);
+    }
   }
 
   boot();

@@ -109,7 +109,7 @@ export class SpotifySdkPlayer {
               connected: true,
               device_id,
               device_name: deviceName,
-              status_message: `${deviceName} • 256 kbps AAC`,
+              status_message: deviceName,
             });
             resolve(device_id);
           });
@@ -188,7 +188,7 @@ export class SpotifySdkPlayer {
                     duration_ms: sdkState.duration ?? cur.duration_ms ?? 0,
                   }
                 : null,
-              status_message: `${this.deviceName} • 256 kbps AAC`,
+              status_message: this.deviceName,
             });
           });
         });

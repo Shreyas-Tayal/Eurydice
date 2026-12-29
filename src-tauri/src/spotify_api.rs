@@ -444,6 +444,21 @@ impl SpotifyApi {
                     "me/player/volume",
                     Some(("volume_percent", value.unwrap_or(80).min(100).to_string())),
                 ),
+                "repeat_off" => (
+                    reqwest::Method::PUT,
+                    "me/player/repeat",
+                    Some(("state", "off".to_string())),
+                ),
+                "repeat_context" => (
+                    reqwest::Method::PUT,
+                    "me/player/repeat",
+                    Some(("state", "context".to_string())),
+                ),
+                "repeat_track" => (
+                    reqwest::Method::PUT,
+                    "me/player/repeat",
+                    Some(("state", "track".to_string())),
+                ),
                 _ => return Err(format!("Unknown remote playback action: {action}")),
             };
 

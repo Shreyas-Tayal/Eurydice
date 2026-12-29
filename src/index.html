@@ -12,37 +12,34 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <!-- Frameless Top Drag Strip & Floating Window Controls -->
-    <div id="window-drag-strip" class="window-drag-strip" aria-hidden="true"></div>
-    <div id="window-controls" class="window-controls" aria-label="Window controls">
-      <button id="btn-win-min" class="win-ctrl-btn" type="button" aria-label="Minimize" title="Minimize">
-        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35">
-          <line x1="1.5" y1="6" x2="10.5" y2="6" />
-        </svg>
-      </button>
-      <button id="btn-win-max" class="win-ctrl-btn" type="button" aria-label="Maximize" title="Restore / Maximize">
-        <svg id="win-icon-max" class="hidden" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.25">
-          <rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1.4" />
-        </svg>
-        <svg id="win-icon-restore" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.2">
-          <rect x="1.5" y="3.3" width="7.2" height="7.2" rx="1.2" />
-          <path d="M3.6 3.3V2.5a1.1 1.1 0 0 1 1.1-1.1h4.8a1.1 1.1 0 0 1 1.1 1.1v4.8a1.1 1.1 0 0 1-1.1 1.1h-.8" />
-        </svg>
-      </button>
-      <button id="btn-win-close" class="win-ctrl-btn win-ctrl-close" type="button" aria-label="Close" title="Close">
-        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
-          <line x1="2.2" y1="2.2" x2="9.8" y2="9.8" />
-          <line x1="9.8" y1="2.2" x2="2.2" y2="9.8" />
-        </svg>
-      </button>
-    </div>
-
     <!-- Auth / Setup Overlay -->
     <section id="auth-screen" class="auth-screen hidden">
+      <div class="auth-win-controls win-ctrl-group" aria-label="Window controls">
+        <button class="win-ctrl-btn" type="button" data-win-action="min" aria-label="Minimize" title="Minimize">
+          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35">
+            <line x1="1.5" y1="6" x2="10.5" y2="6" />
+          </svg>
+        </button>
+        <button class="win-ctrl-btn" type="button" data-win-action="max" aria-label="Maximize" title="Restore / Maximize">
+          <svg class="win-icon-max hidden" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.25">
+            <rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1.4" />
+          </svg>
+          <svg class="win-icon-restore" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.2">
+            <rect x="1.5" y="3.3" width="7.2" height="7.2" rx="1.2" />
+            <path d="M3.6 3.3V2.5a1.1 1.1 0 0 1 1.1-1.1h4.8a1.1 1.1 0 0 1 1.1 1.1v4.8a1.1 1.1 0 0 1-1.1 1.1h-.8" />
+          </svg>
+        </button>
+        <button class="win-ctrl-btn win-ctrl-close" type="button" data-win-action="close" aria-label="Close" title="Close">
+          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+            <line x1="2.2" y1="2.2" x2="9.8" y2="9.8" />
+            <line x1="9.8" y1="2.2" x2="2.2" y2="9.8" />
+          </svg>
+        </button>
+      </div>
       <div class="auth-card">
-        <div class="brand-lockup">
+        <div class="auth-hero">
           <div class="brand-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7" />
               <line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="1.9" />
               <line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="1.9" />
@@ -50,133 +47,202 @@
             </svg>
           </div>
           <div>
-            <h1>Eurydice</h1>
-            <p class="subtitle">Lightweight native Windows Spotify client</p>
+            <h1>Welcome to Eurydice</h1>
+            <p class="subtitle">Connect Spotify in 3 quick steps (~30 seconds), or explore the demo right away.</p>
           </div>
         </div>
 
-        <div class="setup-steps">
-          <h2>Connect your personal Spotify Developer App</h2>
-          <ol>
-            <li>
-              Open the <strong>Spotify Developer Dashboard</strong> and create an app:
-              <div class="copy-row">
-                <code>https://developer.spotify.com/dashboard</code>
-                <button id="btn-open-spotify-dashboard" class="btn btn-ghost btn-sm" type="button">Open ↗</button>
+        <form id="setup-form" class="auth-steps-wrap">
+          <div class="auth-step-card">
+            <span class="auth-step-num">1</span>
+            <div class="auth-step-body">
+              <div class="auth-step-head">
+                <strong>Create a free Spotify app</strong>
+                <button id="btn-open-spotify-dashboard" class="btn btn-secondary btn-sm" type="button">
+                  Open Spotify Dashboard ↗
+                </button>
               </div>
-            </li>
-            <li>
-              Add this exact <strong>Redirect URI</strong> (Spotify requires
-              <code>127.0.0.1</code>, not <code>localhost</code>):
-              <div class="copy-row">
+              <p>Click <strong>Create app</strong>, pick any name, and tick <strong>Web API</strong> &amp; <strong>Web Playback SDK</strong>.</p>
+            </div>
+          </div>
+
+          <div class="auth-step-card">
+            <span class="auth-step-num">2</span>
+            <div class="auth-step-body">
+              <strong>Add this redirect link in Spotify</strong>
+              <p>Paste it into <strong>Redirect URIs</strong>, press <strong>Add</strong>, then <strong>Save</strong>:</p>
+              <div class="copy-row copy-row-pill">
                 <code id="setup-redirect-uri">http://127.0.0.1:43821/callback</code>
-                <button id="btn-copy-redirect" class="btn btn-ghost btn-sm" type="button">Copy</button>
+                <button id="btn-copy-redirect" class="btn btn-secondary btn-sm" type="button">Copy Link</button>
               </div>
-            </li>
-            <li>
-              Enable <strong>Web API</strong> &amp; <strong>Web Playback SDK</strong>, then paste your
-              <strong>Client ID</strong> below (stored locally, never committed).
-            </li>
-          </ol>
-        </div>
-
-        <form id="setup-form" class="setup-form">
-          <label for="input-client-id">Spotify Client ID</label>
-          <input
-            id="input-client-id"
-            type="text"
-            placeholder="e.g. 4f8c2b1a9e7d..."
-            autocomplete="off"
-            spellcheck="false"
-            required
-          />
-
-          <div class="form-row-2">
-            <div>
-              <label for="input-device-name">Connect Device Name</label>
-              <input id="input-device-name" type="text" value="Eurydice" />
-            </div>
-            <div class="desktop-only-port">
-              <label for="input-redirect-port">Callback Port</label>
-              <input id="input-redirect-port" type="number" min="1024" max="65535" value="43821" />
             </div>
           </div>
 
-          <div class="auth-actions">
-            <button id="btn-login-submit" class="btn btn-primary" type="submit">
-              Sign in with Spotify (PKCE)
-            </button>
+          <div class="auth-step-card auth-step-card-primary">
+            <span class="auth-step-num">3</span>
+            <div class="auth-step-body">
+              <label for="input-client-id" class="auth-step-label">Paste your Client ID &amp; sign in</label>
+              <p>Open <strong>Settings</strong> inside your Spotify app and copy the <strong>Client ID</strong>:</p>
+              <input
+                id="input-client-id"
+                type="text"
+                placeholder="Paste your Spotify Client ID here..."
+                autocomplete="off"
+                spellcheck="false"
+                required
+              />
+
+              <details class="auth-advanced">
+                <summary>Advanced options (device name &amp; port)</summary>
+                <div class="form-row-2 auth-advanced-fields">
+                  <div>
+                    <label for="input-device-name">Device Name</label>
+                    <input id="input-device-name" type="text" value="Eurydice" />
+                  </div>
+                  <div class="desktop-only-port">
+                    <label for="input-redirect-port">Callback Port</label>
+                    <input id="input-redirect-port" type="number" min="1024" max="65535" value="43821" />
+                  </div>
+                </div>
+              </details>
+
+              <div class="auth-actions">
+                <button id="btn-login-submit" class="btn btn-primary" type="submit">
+                  Sign in with Spotify
+                </button>
+              </div>
+              <p id="auth-status-text" class="auth-status"></p>
+            </div>
           </div>
-          <p id="auth-status-text" class="auth-status"></p>
         </form>
 
-        <div class="auth-demo-divider"><span>or try without signing in</span></div>
-        <button id="btn-enter-demo" class="btn btn-secondary btn-demo-entry" type="button">
-          ✦ Preview Demo Mode (Built-in Synth Audio)
-        </button>
-        <p class="auth-demo-hint">
-          Offline preview powered by a built-in Web Audio synthesizer — no Spotify account or Premium required.
-        </p>
+        <div class="auth-demo-box">
+          <div>
+            <strong>Just looking around?</strong>
+            <p>Explore the full app offline with built-in synth music — no Spotify account needed.</p>
+          </div>
+          <button id="btn-enter-demo" class="btn btn-secondary btn-demo-entry" type="button">
+            ✦ Try Demo Mode
+          </button>
+        </div>
       </div>
     </section>
 
     <!-- Main App Shell -->
     <div id="app-shell" class="app-shell hidden">
+      <!-- Integrated Spotify-style Top Bar -->
+      <header class="top-bar">
+        <div class="top-bar-left">
+          <button id="btn-brand-home" class="topbar-brand" type="button" aria-label="Eurydice Home">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7" />
+                <line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="2" />
+                <line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="2" />
+                <line x1="15.3" y1="8.6" x2="15.3" y2="15.6" stroke-width="2" />
+              </svg>
+            </span>
+            <span class="brand-name">Eurydice</span>
+          </button>
+        </div>
+
+        <div class="top-bar-center">
+          <button
+            id="nav-home"
+            class="topbar-home-btn active"
+            type="button"
+            data-tooltip="Home"
+            aria-label="Home"
+          >
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 10.5L12 3l9 7.5" />
+              <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5" />
+            </svg>
+          </button>
+
+          <form id="catalog-search-form" class="topbar-search-pill">
+            <button id="nav-search" class="topbar-search-icon" type="submit" aria-label="Search Spotify">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7.5" />
+                <line x1="20.5" y1="20.5" x2="16.4" y2="16.4" />
+              </svg>
+            </button>
+            <input
+              id="input-catalog-search"
+              type="search"
+              placeholder="What do you want to play?"
+              autocomplete="off"
+            />
+          </form>
+        </div>
+
+        <div class="top-bar-right">
+          <button
+            id="btn-refresh-library"
+            class="icon-btn topbar-action-btn"
+            type="button"
+            data-tooltip="Refresh library"
+            aria-label="Refresh library"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+          <button
+            id="btn-open-settings"
+            class="icon-btn topbar-action-btn"
+            type="button"
+            data-tooltip="Settings"
+            aria-label="Settings"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+
+          <span class="top-bar-sep win-ctrl-group" aria-hidden="true"></span>
+
+          <div class="topbar-win-controls win-ctrl-group" aria-label="Window controls">
+            <button class="win-ctrl-btn" type="button" data-win-action="min" aria-label="Minimize" title="Minimize">
+              <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35">
+                <line x1="1.5" y1="6" x2="10.5" y2="6" />
+              </svg>
+            </button>
+            <button class="win-ctrl-btn" type="button" data-win-action="max" aria-label="Maximize" title="Restore / Maximize">
+              <svg class="win-icon-max hidden" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.25">
+                <rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1.4" />
+              </svg>
+              <svg class="win-icon-restore" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.2">
+                <rect x="1.5" y="3.3" width="7.2" height="7.2" rx="1.2" />
+                <path d="M3.6 3.3V2.5a1.1 1.1 0 0 1 1.1-1.1h4.8a1.1 1.1 0 0 1 1.1 1.1v4.8a1.1 1.1 0 0 1-1.1 1.1h-.8" />
+              </svg>
+            </button>
+            <button class="win-ctrl-btn win-ctrl-close" type="button" data-win-action="close" aria-label="Close" title="Close">
+              <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+                <line x1="2.2" y1="2.2" x2="9.8" y2="9.8" />
+                <line x1="9.8" y1="2.2" x2="2.2" y2="9.8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
       <div class="workspace">
         <!-- Sidebar -->
         <aside class="sidebar">
           <div class="sidebar-header">
-            <div class="sidebar-brand">
-              <span class="brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7" />
-                  <line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="2" />
-                  <line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="2" />
-                  <line x1="15.3" y1="8.6" x2="15.3" y2="15.6" stroke-width="2" />
-                </svg>
-              </span>
-              <span class="brand-name">Eurydice</span>
-            </div>
-            <div class="sidebar-header-actions">
-              <button
-                id="btn-refresh-library"
-                class="icon-btn"
-                data-tooltip="Refresh library"
-                aria-label="Refresh library"
-              >
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                  <polyline points="21 3 21 9 15 9" />
-                </svg>
-              </button>
-              <button
-                id="btn-open-settings"
-                class="icon-btn"
-                data-tooltip="App settings"
-                aria-label="App settings"
-              >
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                </svg>
-              </button>
-            </div>
+            <span class="sidebar-title">Your Library</span>
           </div>
 
           <nav class="sidebar-nav">
-            <button id="nav-home" class="nav-item active" type="button">
+            <button id="nav-sidebar-home" class="nav-item active" type="button">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 10.5L12 3l9 7.5" />
                 <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5" />
               </svg>
               <span>Home</span>
-            </button>
-            <button id="nav-search" class="nav-item" type="button">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-              <span>Search Catalog</span>
             </button>
             <button id="nav-liked" class="nav-item" type="button">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
@@ -508,22 +574,10 @@
             </div>
           </div>
 
-          <!-- Spotify Catalog Search View (Personal-tier 10/page with offset pagination) -->
+          <!-- Spotify Catalog Search View (results driven by top bar search pill) -->
           <div id="search-view" class="view-pane hidden">
-            <div class="catalog-search-header">
-              <h1>Search Spotify</h1>
-              <form id="catalog-search-form" class="catalog-search-form">
-                <input
-                  id="input-catalog-search"
-                  type="search"
-                  placeholder="Search songs or playlists..."
-                  autocomplete="off"
-                />
-                <button class="btn btn-primary" type="submit">Search</button>
-              </form>
-            </div>
-            <div id="search-results-area" class="search-results-area">
-              <p class="empty-hint">Search Spotify's catalog (10 results per page to stay within personal-tier limits).</p>
+            <div id="search-results-area" class="search-results-area search-results-top">
+              <p class="empty-hint">Type in the search bar above to find songs, artists, or albums.</p>
             </div>
           </div>
 
@@ -536,11 +590,9 @@
           </div>
 
           <!-- Album Detail View -->
-          <div id="album-view" class="view-pane hidden">
-            <div class="subview-topbar">
-              <button id="btn-album-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
-            </div>
-            <div id="album-content" class="subview-scroll"></div>
+          <div id="album-view" class="view-pane album-view-pane hidden">
+            <button id="btn-album-back" class="btn btn-ghost btn-sm album-back-btn" type="button">← Back</button>
+            <div id="album-content" class="subview-scroll album-scroll"></div>
           </div>
 
           <!-- Mood & Spotify Playlists Browser View -->
@@ -613,6 +665,23 @@
                 <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
               </svg>
             </button>
+
+            <button
+              id="btn-repeat"
+              class="icon-btn repeat-toggle-btn"
+              type="button"
+              data-tooltip="Repeat: Off"
+              aria-label="Toggle repeat mode"
+              aria-pressed="false"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="17 1 21 5 17 9" />
+                <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                <polyline points="7 23 3 19 7 15" />
+                <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+              </svg>
+              <span id="repeat-one-badge" class="repeat-one-badge hidden">1</span>
+            </button>
           </div>
 
           <div class="progress-row">
@@ -637,10 +706,36 @@
           </button>
 
           <button
+            id="btn-queue"
+            class="icon-btn queue-toggle-btn"
+            type="button"
+            data-tooltip="Up Next queue"
+            aria-label="Show Up Next queue"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6" />
+              <line x1="8" y1="12" x2="21" y2="12" />
+              <line x1="8" y1="18" x2="21" y2="18" />
+              <polygon points="3 5 6 7.5 3 10" fill="currentColor" stroke="none" />
+              <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
+              <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+
+          <button
             id="btn-connect-pill"
             class="connect-pill"
-            data-tooltip="Spotify Connect status (click to reconnect)"
+            type="button"
+            data-tooltip="Connected device"
           >
+            <span id="connect-icon" class="connect-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="2" width="16" height="20" rx="2" />
+                <circle cx="12" cy="14" r="4" />
+                <line x1="12" y1="6" x2="12.01" y2="6" />
+              </svg>
+            </span>
             <span id="connect-dot" class="connect-dot"></span>
             <span id="connect-label">Disconnected</span>
           </button>
@@ -660,6 +755,15 @@
             />
           </div>
         </div>
+
+        <!-- Up Next Queue Popover -->
+        <div id="queue-popover" class="queue-popover hidden" role="dialog" aria-label="Up Next queue">
+          <div class="queue-popover-header">
+            <span>Up Next</span>
+            <button id="btn-close-queue" class="icon-btn icon-btn-xs" type="button" aria-label="Close queue">✕</button>
+          </div>
+          <div id="queue-popover-body" class="queue-popover-body"></div>
+        </div>
       </footer>
     </div>
 
@@ -667,14 +771,13 @@
     <div id="mixes-modal" class="modal-backdrop hidden">
       <div class="modal-card modal-card-wide">
         <div class="modal-header">
-          <h2>Refresh Mixes &amp; Sync Checklist</h2>
+          <h2>Refresh Mixes</h2>
           <button id="btn-close-mixes" class="icon-btn" aria-label="Close">✕</button>
         </div>
         <div class="mixes-body">
           <p class="mixes-desc">
-            <strong>Refresh Mixes</strong> updates <strong>Daylist</strong>, <strong>Discover Weekly</strong>,
-            and <strong>Daily Mix 1–6</strong> via Spicetify. Or pick specific playlists from the checklist below to
-            sync only what you want.
+            Updates <strong>Daylist</strong>, <strong>Discover Weekly</strong>, and <strong>Daily Mix 1–6</strong>,
+            or pick specific playlists below.
           </p>
 
           <div id="mixes-checklist-section" class="add-mix-section">
@@ -713,53 +816,74 @@
     <div id="add-mix-modal" class="modal-backdrop hidden">
       <div class="modal-card modal-card-wide">
         <div class="modal-header">
-          <h2>Add Spotify Mood &amp; Mix Playlists</h2>
+          <div>
+            <h2>Add Mood Playlists</h2>
+            <p class="modal-subtitle">Search Spotify for any vibe, browse your hub, or paste a playlist link.</p>
+          </div>
           <button id="btn-close-add-mix" class="icon-btn" aria-label="Close">✕</button>
         </div>
         <div class="mixes-body">
           <div class="add-mix-section">
-            <label for="input-custom-mix-url" class="add-mix-label">Paste any Spotify Playlist link or URI</label>
-            <form id="custom-mix-form" class="custom-mix-row">
+            <div class="add-mix-scan-bar">
+              <span class="add-mix-label">Find mood playlists</span>
+              <button id="btn-scan-spotify-mixes" class="btn btn-secondary btn-sm" type="button">
+                Scan Hub
+              </button>
+            </div>
+            <form id="spotify-mix-search-form" class="custom-mix-row">
               <input
-                id="input-custom-mix-url"
-                type="text"
-                placeholder="https://open.spotify.com/playlist/37i9dQZF1..."
+                id="input-spotify-mix-search"
+                type="search"
+                placeholder="Search any mood or vibe (e.g. chill, focus, sad, 2000s)..."
                 autocomplete="off"
               />
-              <button id="btn-mirror-custom-url" class="btn btn-primary btn-sm" type="submit">
-                Add &amp; Mirror
+              <button id="btn-search-spotify-mixes" class="btn btn-primary" type="submit">
+                Search
               </button>
             </form>
-            <p class="add-mix-hint">
-              Works for any Spotify mood, genre, or editorial playlist (e.g. Chill Mix, Happy Mix, lofi beats, Deep Focus).
-            </p>
-          </div>
-
-          <div class="add-mix-divider"><span>or discover from your Spotify</span></div>
-
-          <div class="add-mix-section">
-            <div class="add-mix-scan-bar">
-              <span class="add-mix-label">Your Mood Mixes &amp; Spotify Playlists</span>
-              <button id="btn-scan-spotify-mixes" class="btn btn-secondary btn-sm" type="button">
-                Scan Spotify
-              </button>
+            <div id="mood-quick-chips" class="mood-quick-chips" aria-label="Quick mood suggestions">
+              <button type="button" class="mood-chip" data-mood-query="chill">Chill</button>
+              <button type="button" class="mood-chip" data-mood-query="focus">Focus</button>
+              <button type="button" class="mood-chip" data-mood-query="sad">Sad</button>
+              <button type="button" class="mood-chip" data-mood-query="happy">Happy</button>
+              <button type="button" class="mood-chip" data-mood-query="lofi">Lo-Fi</button>
+              <button type="button" class="mood-chip" data-mood-query="late night">Late Night</button>
+              <button type="button" class="mood-chip" data-mood-query="workout">Workout</button>
+              <button type="button" class="mood-chip" data-mood-query="2000s">2000s</button>
+              <button type="button" class="mood-chip" data-mood-query="indie">Indie</button>
             </div>
             <input
               id="input-discovered-mix-filter"
               class="discovered-mix-filter hidden"
               type="search"
-              placeholder="Search discovered mood &amp; mix playlists..."
+              placeholder="Filter results..."
               autocomplete="off"
             />
-            <div id="discovered-mixes-list" class="discovered-mixes-list">
-              <p class="empty-hint">Click <strong>Scan Spotify</strong> to list your Mood mixes, Genre/Decade mixes, On Repeat, and saved Spotify playlists.</p>
+            <div id="discovered-mixes-list" class="discovered-mixes-list discovered-mixes-grid">
+              <p class="empty-hint">Pick a quick vibe above, search any mood, or click <strong>Scan Hub</strong>.</p>
             </div>
+          </div>
+
+          <div class="add-mix-divider"><span>or paste a playlist link</span></div>
+
+          <div class="add-mix-section">
+            <form id="custom-mix-form" class="custom-mix-row">
+              <input
+                id="input-custom-mix-url"
+                type="text"
+                placeholder="https://open.spotify.com/playlist/..."
+                autocomplete="off"
+              />
+              <button id="btn-mirror-custom-url" class="btn btn-secondary" type="submit">
+                Add Link
+              </button>
+            </form>
           </div>
 
           <div class="modal-footer">
             <span id="add-mix-selected-count" class="add-mix-count"></span>
             <button id="btn-mirror-selected-mixes" class="btn btn-primary" type="button" disabled>
-              Mirror Selected
+              Add Selected
             </button>
           </div>
         </div>
@@ -792,42 +916,96 @@
 
     <!-- Settings Modal -->
     <div id="settings-modal" class="modal-backdrop hidden">
-      <div class="modal-card">
+      <div class="modal-card modal-card-lg">
         <div class="modal-header">
-          <h2>Eurydice Settings</h2>
+          <div>
+            <h2>Settings</h2>
+            <p class="modal-subtitle">Personalize Eurydice's look and Spotify connection.</p>
+          </div>
           <button id="btn-close-settings" class="icon-btn" aria-label="Close">✕</button>
         </div>
-        <form id="settings-form" class="setup-form">
-          <label for="modal-theme">Accent Theme</label>
-          <select id="modal-theme">
-            <option value="violet">Nocturnal Violet (Default)</option>
-            <option value="teal">Airy Teal</option>
-            <option value="amber">Hi-Fi Amber</option>
-            <option value="sky">Sky Blue</option>
-            <option value="coral">Coral Sunset</option>
-            <option value="silver">Monochrome Silver</option>
-            <option value="emerald">Classic Emerald</option>
-          </select>
+        <form id="settings-form" class="setup-form settings-body">
+          <div class="settings-section">
+            <div class="settings-section-head">
+              <label for="modal-theme" class="settings-section-title">Theme</label>
+              <span class="settings-section-hint">Updates live</span>
+            </div>
+            <div id="theme-swatch-grid" class="theme-swatch-grid" role="radiogroup" aria-label="Accent theme">
+              <button type="button" class="theme-swatch" data-theme-pick="violet">
+                <span class="swatch-dot" style="--sw-bg:#141219; --sw-accent:#a78bfa;"></span>
+                <span>Nocturnal Violet</span>
+              </button>
+              <button type="button" class="theme-swatch" data-theme-pick="teal">
+                <span class="swatch-dot" style="--sw-bg:#0f1617; --sw-accent:#2dd4bf;"></span>
+                <span>Airy Teal</span>
+              </button>
+              <button type="button" class="theme-swatch" data-theme-pick="amber">
+                <span class="swatch-dot" style="--sw-bg:#151210; --sw-accent:#f59e0b;"></span>
+                <span>Hi-Fi Amber</span>
+              </button>
+              <button type="button" class="theme-swatch" data-theme-pick="sky">
+                <span class="swatch-dot" style="--sw-bg:#0f141a; --sw-accent:#38bdf8;"></span>
+                <span>Sky Blue</span>
+              </button>
+              <button type="button" class="theme-swatch" data-theme-pick="coral">
+                <span class="swatch-dot" style="--sw-bg:#171214; --sw-accent:#fb7185;"></span>
+                <span>Coral Sunset</span>
+              </button>
+              <button type="button" class="theme-swatch" data-theme-pick="silver">
+                <span class="swatch-dot" style="--sw-bg:#131316; --sw-accent:#d4d4d8;"></span>
+                <span>Monochrome</span>
+              </button>
+              <button type="button" class="theme-swatch" data-theme-pick="emerald">
+                <span class="swatch-dot" style="--sw-bg:#101412; --sw-accent:#1db954;"></span>
+                <span>Classic Emerald</span>
+              </button>
+            </div>
+            <select id="modal-theme" class="hidden" aria-hidden="true">
+              <option value="violet">Nocturnal Violet</option>
+              <option value="teal">Airy Teal</option>
+              <option value="amber">Hi-Fi Amber</option>
+              <option value="sky">Sky Blue</option>
+              <option value="coral">Coral Sunset</option>
+              <option value="silver">Monochrome</option>
+              <option value="emerald">Classic Emerald</option>
+            </select>
 
-          <div class="auth-only-setting">
-            <label for="modal-client-id">Spotify Client ID</label>
+            <label class="settings-toggle-row desktop-only-port">
+              <div class="settings-toggle-copy">
+                <span class="settings-toggle-title">Keep UI live when unfocused</span>
+                <span class="settings-toggle-sub">Keep playback progress updating while visible behind or beside other windows (still hibernates when minimized).</span>
+              </div>
+              <input id="toggle-live-unfocused" class="settings-switch" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="auth-only-setting settings-section">
+            <span class="settings-section-title">Spotify Connection</span>
+            <label for="modal-client-id">Client ID</label>
             <input id="modal-client-id" type="text" required />
 
-            <div class="form-row-2">
-              <div>
-                <label for="modal-device-name">Connect Device Name</label>
-                <input id="modal-device-name" type="text" required />
-              </div>
-              <div class="desktop-only-port">
+            <label for="modal-device-name">Device Name</label>
+            <input id="modal-device-name" type="text" required />
+
+            <details class="auth-advanced desktop-only-port">
+              <summary>Advanced (callback port)</summary>
+              <div class="auth-advanced-fields">
                 <label for="modal-redirect-port">Callback Port</label>
                 <input id="modal-redirect-port" type="number" min="1024" max="65535" required />
               </div>
-            </div>
+            </details>
 
             <div class="modal-footer">
-              <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Local Cache</button>
-              <button class="btn btn-primary" type="submit">Save Settings</button>
+              <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Cache</button>
+              <button class="btn btn-primary" type="submit">Save Changes</button>
             </div>
+          </div>
+
+          <div class="settings-account-row">
+            <span id="settings-account-label" class="settings-account-label">Signed in</span>
+            <button id="btn-settings-logout" class="btn btn-danger-ghost btn-sm" type="button">
+              Sign Out
+            </button>
           </div>
         </form>
       </div>

@@ -95,6 +95,7 @@ export class DemoSynthPlayer {
     this.queue = [];
     this.queueIndex = 0;
     this.currentUri = null;
+    this.repeatMode = 'off';
     this.isPlaying = false;
     this.positionMs = 0;
     this.durationMs = 180000;
@@ -208,7 +209,11 @@ export class DemoSynthPlayer {
       this.lastTickAt = now;
       this.positionMs += delta;
       if (this.positionMs >= this.durationMs) {
-        this.nextTrack();
+        if (this.repeatMode === 'track') {
+          this.seek(0);
+        } else {
+          this.nextTrack();
+        }
       }
     }, 250);
   }
@@ -347,6 +352,10 @@ export class DemoSynthPlayer {
       this.nextStepTime = this.ctx.currentTime + 0.04;
     }
     this.emitState();
+  }
+
+  setRepeatMode(mode) {
+    this.repeatMode = mode === 'track' || mode === 'context' ? mode : 'off';
   }
 
   async setVolume(percent) {

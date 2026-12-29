@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -14,8 +15,13 @@ use tokio::net::TcpListener;
 const BRIDGE_PORT: u16 = 43822;
 const EXTENSION_FILENAME: &str = "eurydice-mirror.js";
 const LEGACY_EXTENSION_FILENAME: &str = "featherplay-mirror.js";
-// Embedded companion Spicetify extension (v13.4: Eurydice branding + pure goofy Daylist title)
+// Embedded companion Spicetify extension (v14.0: live Spotify mood search + fast session polling)
 const EXTENSION_SOURCE: &str = include_str!("../../spicetify/eurydice-mirror.js");
+
+/// Tracks whether Eurydice itself launched official Spotify minimized during an interactive
+/// modal session (so we keep it warm for fast follow-up searches and auto-close it cleanly
+/// when the modal closes, while never killing Spotify if the user had it open beforehand).
+static BRIDGE_LAUNCHED_SPOTIFY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MixMeta {
@@ -41,10 +47,12 @@ pub struct DiscoveredMix {
 #[derive(Debug, Clone)]
 struct BridgeSyncParams {
     mode: String,
+    query: Option<String>,
     target_mix: Option<String>,
     target_uri: Option<String>,
     target_uris: Vec<String>,
     target_mixes: Vec<String>,
+    keep_open: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,10 +234,12 @@ pub async fn run_refresh_mixes(
 
     let params = BridgeSyncParams {
         mode,
+        query: None,
         target_mix,
         target_uri: norm_single_uri,
         target_uris: batch_uris,
         target_mixes: batch_names,
+        keep_open: false,
     };
 
     let (payload, duration_ms, closed_spotify) = run_bridge_session(params).await?;
@@ -251,13 +261,15 @@ pub async fn run_refresh_mixes(
 
 /// Scans Spotify (Made For You, Mood hub, and user's saved Spotify playlists)
 /// without mutating anything and returns candidate mood/mix playlists to pick from.
-pub async fn discover_spotify_mixes() -> Result<Vec<DiscoveredMix>, String> {
+pub async fn discover_spotify_mixes(keep_open: bool) -> Result<Vec<DiscoveredMix>, String> {
     let params = BridgeSyncParams {
         mode: "discover".to_string(),
+        query: None,
         target_mix: None,
         target_uri: None,
         target_uris: Vec::new(),
         target_mixes: Vec::new(),
+        keep_open,
     };
     let (payload, _, _) = run_bridge_session(params).await?;
     if !payload.ok && payload.discovered.is_empty() {
@@ -265,6 +277,42 @@ pub async fn discover_spotify_mixes() -> Result<Vec<DiscoveredMix>, String> {
         return Err(format!("Mix discovery reported an error: {joined}"));
     }
     Ok(payload.discovered)
+}
+
+pub async fn search_spotify_mixes(
+    query: String,
+    keep_open: bool,
+) -> Result<Vec<DiscoveredMix>, String> {
+    let cleaned = query.trim().to_string();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let params = BridgeSyncParams {
+        mode: "search_mixes".to_string(),
+        query: Some(cleaned),
+        target_mix: None,
+        target_uri: None,
+        target_uris: Vec::new(),
+        target_mixes: Vec::new(),
+        keep_open,
+    };
+    let (payload, _, _) = run_bridge_session(params).await?;
+    if !payload.ok && payload.discovered.is_empty() {
+        let joined = payload.errors.join("; ");
+        return Err(format!("Mood search reported an error: {joined}"));
+    }
+    Ok(payload.discovered)
+}
+
+/// Cleanly closes minimized Spotify.exe ONLY if Eurydice launched it during a `keep_open` session.
+pub async fn close_bridge_spotify_if_launched() -> bool {
+    if BRIDGE_LAUNCHED_SPOTIFY.swap(false, Ordering::SeqCst) {
+        if is_spotify_running() {
+            close_spotify_cleanly().await;
+            return true;
+        }
+    }
+    false
 }
 
 async fn run_bridge_session(
@@ -313,9 +361,13 @@ async fn run_bridge_session(
 
     if !was_already_running {
         launch_spotify_minimized(&spotify_exe)?;
+        BRIDGE_LAUNCHED_SPOTIFY.store(true, Ordering::SeqCst);
     }
 
-    let timeout_secs = if params.mode == "discover" || params.mode == "batch" {
+    let timeout_secs = if params.mode == "discover"
+        || params.mode == "batch"
+        || params.mode == "search_mixes"
+    {
         60
     } else {
         45
@@ -327,7 +379,7 @@ async fn run_bridge_session(
     .await;
 
     let mut closed_spotify = false;
-    if !was_already_running {
+    if !params.keep_open && BRIDGE_LAUNCHED_SPOTIFY.swap(false, Ordering::SeqCst) {
         close_spotify_cleanly().await;
         closed_spotify = true;
     }
@@ -615,6 +667,7 @@ async fn serve_bridge(
                 "sync": true,
                 "nonce": nonce,
                 "mode": params.mode,
+                "query": params.query,
                 "target": params.target_mix,
                 "target_uri": params.target_uri,
                 "target_uris": params.target_uris,

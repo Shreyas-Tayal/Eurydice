@@ -26,6 +26,7 @@ pub struct AppState {
     pub pending_likes_count: Arc<AtomicUsize>,
     pub is_minimized: Arc<AtomicBool>,
     pub is_focused: Arc<AtomicBool>,
+    pub keep_live_unfocused: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,8 +245,21 @@ async fn refresh_mixes(
 }
 
 #[tauri::command]
-async fn discover_spotify_mixes() -> Result<Vec<DiscoveredMix>, String> {
-    mixes_bridge::discover_spotify_mixes().await
+async fn discover_spotify_mixes(keep_open: Option<bool>) -> Result<Vec<DiscoveredMix>, String> {
+    mixes_bridge::discover_spotify_mixes(keep_open.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn search_spotify_mixes(
+    query: String,
+    keep_open: Option<bool>,
+) -> Result<Vec<DiscoveredMix>, String> {
+    mixes_bridge::search_spotify_mixes(query, keep_open.unwrap_or(true)).await
+}
+
+#[tauri::command]
+async fn close_bridge_spotify() -> bool {
+    mixes_bridge::close_bridge_spotify_if_launched().await
 }
 
 #[tauri::command]
@@ -320,6 +334,11 @@ async fn clear_cache(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn set_pending_likes_count(count: usize, state: State<'_, AppState>) {
     state.pending_likes_count.store(count, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn set_live_when_unfocused(enabled: bool, state: State<'_, AppState>) {
+    state.keep_live_unfocused.store(enabled, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -399,6 +418,7 @@ pub fn run() {
         pending_likes_count: Arc::new(AtomicUsize::new(0)),
         is_minimized: Arc::new(AtomicBool::new(false)),
         is_focused: Arc::new(AtomicBool::new(true)),
+        keep_live_unfocused: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -416,6 +436,10 @@ pub fn run() {
                 if count > 0 {
                     api.prevent_close();
                     let _ = window.emit("eurydice-confirm-close", count);
+                } else {
+                    tauri::async_runtime::spawn(async {
+                        mixes_bridge::close_bridge_spotify_if_launched().await;
+                    });
                 }
             }
             tauri::WindowEvent::Focused(focused) => {
@@ -431,17 +455,18 @@ pub fn run() {
                     let _ = window.emit("eurydice-focused", *focused);
                 }
 
-                // When unfocused (even while maximized behind other apps!), trim working sets
+                // When unfocused (and user didn't opt into keeping unfocused UI live), trim working sets
                 // after 5s (and a second pass at 30s) if still unfocused!
-                if !*focused && prev_focused {
+                if !*focused && prev_focused && !state.keep_live_unfocused.load(Ordering::Relaxed) {
                     let focused_flag = state.is_focused.clone();
+                    let live_flag = state.keep_live_unfocused.clone();
                     tauri::async_runtime::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                        if !focused_flag.load(Ordering::Relaxed) {
+                        if !focused_flag.load(Ordering::Relaxed) && !live_flag.load(Ordering::Relaxed) {
                             mem_trim::trim_background_memory();
                         }
                         tokio::time::sleep(std::time::Duration::from_secs(25)).await;
-                        if !focused_flag.load(Ordering::Relaxed) {
+                        if !focused_flag.load(Ordering::Relaxed) && !live_flag.load(Ordering::Relaxed) {
                             mem_trim::trim_background_memory();
                         }
                     });
@@ -485,6 +510,7 @@ pub fn run() {
             get_liked_uris,
             push_liked_changes,
             set_pending_likes_count,
+            set_live_when_unfocused,
             force_close_app,
             trim_background_memory,
             set_taskbar_playing,
@@ -502,6 +528,8 @@ pub fn run() {
             install_spicetify_extension,
             refresh_mixes,
             discover_spotify_mixes,
+            search_spotify_mixes,
+            close_bridge_spotify,
             start_playback,
             get_remote_playback_state,
             remote_player_command,

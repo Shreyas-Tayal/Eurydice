@@ -85,13 +85,18 @@ export function formatTotalDuration(tracks) {
   return `${mins} min`;
 }
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export function formatAddedDate(iso) {
   if (!iso) return '—';
+  // Fast zero-ICU YYYY-MM-DD parse (avoids constructing Intl.DateTimeFormat per row during scroll)
+  const y = Number(iso.slice(0, 4));
+  const m = Number(iso.slice(5, 7));
+  const day = Number(iso.slice(8, 10));
+  if (y > 1900 && m >= 1 && m <= 12 && day >= 1 && day <= 31) {
+    return `${MONTHS_SHORT[m - 1]} ${day}, ${y}`;
+  }
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }

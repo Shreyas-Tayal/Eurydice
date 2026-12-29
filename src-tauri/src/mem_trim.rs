@@ -116,7 +116,7 @@ pub fn trim_background_memory() -> usize {
     #[cfg(windows)]
     {
         let count = win32::trim_process_tree();
-        log::info!("Background hibernate: trimmed Windows working sets across {count} processes");
+        log::debug!("Background hibernate: trimmed Windows working sets across {count} processes");
         count
     }
     #[cfg(not(windows))]
