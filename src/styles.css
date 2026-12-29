@@ -711,7 +711,7 @@ input:focus {
 .track-header,
 .track-row {
   display: grid;
-  grid-template-columns: 40px minmax(220px, 2.2fr) minmax(140px, 1.3fr) 115px 32px 62px;
+  grid-template-columns: 40px minmax(220px, 2.2fr) minmax(140px, 1.3fr) 115px 36px 62px;
   align-items: center;
   gap: 12px;
   padding: 0 12px;
@@ -1222,6 +1222,9 @@ input:focus {
 .now-info {
   min-width: 0;
 }
+#btn-now-like {
+  margin-left: 14px;
+}
 .now-title {
   font-size: 13px;
   font-weight: 600;
@@ -1646,8 +1649,8 @@ input:focus {
   color: var(--accent);
 }
 .like-btn {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: none;
   border-radius: 50%;

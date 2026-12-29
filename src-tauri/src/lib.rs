@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod mem_trim;
 mod mixes_bridge;
 mod spotify_api;
 
@@ -10,7 +11,7 @@ use serde::Serialize;
 use spotify_api::{
     AlbumDetail, ArtistDetail, PlaylistSummary, SearchResults, SpotifyApi, TrackItem, UserProfile,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, State};
 use tokio::sync::RwLock;
@@ -21,6 +22,8 @@ pub struct AppState {
     pub auth: AuthManager,
     pub api: SpotifyApi,
     pub pending_likes_count: Arc<AtomicUsize>,
+    pub is_minimized: Arc<AtomicBool>,
+    pub is_focused: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -300,6 +303,11 @@ fn force_close_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn trim_background_memory() -> usize {
+    mem_trim::trim_background_memory()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -315,12 +323,14 @@ pub fn run() {
         auth,
         api,
         pending_likes_count: Arc::new(AtomicUsize::new(0)),
+        is_minimized: Arc::new(AtomicBool::new(false)),
+        is_focused: Arc::new(AtomicBool::new(true)),
     };
 
     tauri::Builder::default()
         .manage(app_state)
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 let count = state.pending_likes_count.load(Ordering::Relaxed);
                 if count > 0 {
@@ -328,6 +338,59 @@ pub fn run() {
                     let _ = window.emit("featherplay-confirm-close", count);
                 }
             }
+            tauri::WindowEvent::Focused(focused) => {
+                let state = window.state::<AppState>();
+                let prev_focused = state.is_focused.swap(*focused, Ordering::Relaxed);
+                let minimized = window.is_minimized().unwrap_or(false);
+                let prev_min = state.is_minimized.swap(minimized, Ordering::Relaxed);
+
+                if minimized != prev_min {
+                    let _ = window.emit("featherplay-minimized", minimized);
+                }
+                if *focused != prev_focused {
+                    let _ = window.emit("featherplay-focused", *focused);
+                }
+
+                // When unfocused (even while maximized behind other apps!), trim working sets
+                // after 5s (and a second pass at 30s) if still unfocused!
+                if !*focused && prev_focused {
+                    let focused_flag = state.is_focused.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        if !focused_flag.load(Ordering::Relaxed) {
+                            mem_trim::trim_background_memory();
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+                        if !focused_flag.load(Ordering::Relaxed) {
+                            mem_trim::trim_background_memory();
+                        }
+                    });
+                }
+            }
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                let state = window.state::<AppState>();
+                let minimized = window.is_minimized().unwrap_or(false);
+                let prev = state.is_minimized.swap(minimized, Ordering::Relaxed);
+                if minimized != prev {
+                    let _ = window.emit("featherplay-minimized", minimized);
+                    if minimized {
+                        state.is_focused.store(false, Ordering::Relaxed);
+                        let _ = window.emit("featherplay-focused", false);
+                        let min_flag = state.is_minimized.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                            if min_flag.load(Ordering::Relaxed) {
+                                mem_trim::trim_background_memory();
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(22)).await;
+                            if min_flag.load(Ordering::Relaxed) {
+                                mem_trim::trim_background_memory();
+                            }
+                        });
+                    }
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
@@ -343,6 +406,7 @@ pub fn run() {
             push_liked_changes,
             set_pending_likes_count,
             force_close_app,
+            trim_background_memory,
             search_spotify,
             get_artist_detail,
             get_album_detail,

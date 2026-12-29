@@ -32,6 +32,10 @@ const state = {
   pendingLikes: new Map(), // uri -> TrackItem
   pendingUnlikes: new Set(), // uri
   isPushingLikes: false,
+  isMinimized: false,
+  isFocused: true,
+  isHibernated: false,
+  lastPlaybackSyncAt: Date.now(),
   originalTracks: [],
   displayTracks: [],
   filteredTracks: [],
@@ -130,8 +134,8 @@ function isTrackLikePending(uri) {
   return state.pendingLikes.has(uri) || state.pendingUnlikes.has(uri);
 }
 
-const ICON_LIKED_SVG = `<svg width="16" height="16" aria-hidden="true"><use href="#icon-heart-filled"/></svg>`;
-const ICON_UNLIKED_SVG = `<svg width="16" height="16" aria-hidden="true"><use href="#icon-heart-outline"/></svg>`;
+const ICON_LIKED_SVG = `<svg width="19" height="19" aria-hidden="true"><use href="#icon-heart-filled"/></svg>`;
+const ICON_UNLIKED_SVG = `<svg width="19" height="19" aria-hidden="true"><use href="#icon-heart-outline"/></svg>`;
 
 function applyLikeButtonState(btn, uri) {
   if (!btn || !uri) return;
@@ -360,6 +364,154 @@ async function loadLikedSongsIndex(forceRefresh = false) {
 }
 
 let volumeSaveTimer = null;
+let progressTickTimer = null;
+let hibernateTimer = null;
+let hibernateSecondTrimTimer = null;
+
+function isWindowHidden() {
+  return document.hidden || state.isMinimized;
+}
+
+function isWindowBackgrounded() {
+  return isWindowHidden() || !state.isFocused;
+}
+
+function startProgressTicker() {
+  if (progressTickTimer !== null) return;
+  progressTickTimer = window.setInterval(() => {
+    if (isWindowBackgrounded()) return;
+    if (state.playback.is_playing && !state.isSeeking && state.playback.duration_ms > 0) {
+      const now = Date.now();
+      const elapsed = Math.max(0, now - state.lastPlaybackSyncAt);
+      state.lastPlaybackSyncAt = now;
+      state.playback.position_ms = Math.min(
+        state.playback.position_ms + elapsed,
+        state.playback.duration_ms
+      );
+      renderProgress();
+    }
+  }, 500);
+}
+
+function stopProgressTicker() {
+  if (progressTickTimer !== null) {
+    window.clearInterval(progressTickTimer);
+    progressTickTimer = null;
+  }
+}
+
+function enterBackgroundHibernate() {
+  if (!isWindowHidden() || state.isHibernated) return;
+  state.isHibernated = true;
+
+  // Unmount all UI DOM trees & cover art so Chromium frees decoded full-res bitmaps while minimized.
+  // Spotify Web Playback SDK runs in its own hidden iframe so 256 kbps AAC playback is untouched.
+  els.homeContent.innerHTML = '';
+  els.trackList.innerHTML = '';
+  state.virtualRangeKey = '';
+  els.artistContent.innerHTML = '';
+  els.albumContent.innerHTML = '';
+  els.searchResultsArea.innerHTML = '';
+  els.playlistList.innerHTML = '';
+  els.heroCover.innerHTML = '';
+  els.nowArt.innerHTML = '';
+
+  // Keep only the currently playing track in the metadata index
+  const activeUri = state.playback.current_track_uri;
+  const activeMeta = activeUri ? state.trackIndexByUri.get(activeUri) : null;
+  state.trackIndexByUri.clear();
+  if (activeUri && activeMeta) {
+    state.trackIndexByUri.set(activeUri, activeMeta);
+  }
+}
+
+function exitBackgroundHibernate() {
+  window.clearTimeout(hibernateTimer);
+  hibernateTimer = null;
+  window.clearTimeout(hibernateSecondTrimTimer);
+  hibernateSecondTrimTimer = null;
+
+  // Catch up playback position smoothly after being hidden
+  if (state.playback.is_playing && !state.isSeeking && state.playback.duration_ms > 0) {
+    const now = Date.now();
+    const elapsed = Math.max(0, now - state.lastPlaybackSyncAt);
+    state.lastPlaybackSyncAt = now;
+    state.playback.position_ms = Math.min(
+      state.playback.position_ms + elapsed,
+      state.playback.duration_ms
+    );
+  } else {
+    state.lastPlaybackSyncAt = Date.now();
+  }
+
+  startProgressTicker();
+
+  // Always refresh bottom bar playback icons/progress on return from hidden state
+  els.iconPlay.classList.toggle('hidden', state.playback.is_playing);
+  els.iconPause.classList.toggle('hidden', !state.playback.is_playing);
+  if (state.playback.volume_percent !== undefined) {
+    els.volumeSlider.value = String(state.playback.volume_percent);
+  }
+  els.btnConnectPill.classList.toggle('connected', !!state.playback.connected);
+  els.connectLabel.textContent =
+    state.playback.status_message ||
+    (state.playback.connected ? `${state.playback.device_name} • 256 kbps AAC` : 'Disconnected');
+  renderProgress();
+  renderNowPlayingMeta();
+  renderHeroPlayButton();
+
+  if (!state.isHibernated) {
+    if (state.activeView === 'playlist' && state.displayTracks.length > 0) {
+      renderTrackList();
+    } else if (state.activeView === 'album' && state.activeAlbum) {
+      renderAlbumPage(state.activeAlbum);
+    } else if (state.activeView === 'artist' && state.activeArtist) {
+      renderArtistPage(state.activeArtist);
+    }
+    return;
+  }
+
+  state.isHibernated = false;
+
+  // Restore sidebar & active view cleanly on focus
+  renderSidebarPlaylists();
+  renderPendingLikesUi();
+
+  if (state.activeView === 'home') {
+    renderHomePage();
+  } else if (state.activeView === 'playlist') {
+    for (const t of state.originalTracks) indexTrack(t);
+    renderHero(state.activePlaylistMeta, state.displayTracks);
+    renderTrackList();
+  } else if (state.activeView === 'artist' && state.activeArtist) {
+    renderArtistPage(state.activeArtist);
+  } else if (state.activeView === 'album' && state.activeAlbum) {
+    for (const t of state.activeAlbum.tracks || []) indexTrack(t);
+    renderAlbumPage(state.activeAlbum);
+  } else if (state.activeView === 'search') {
+    if (state.searchResults) {
+      renderCatalogSearchResults(state.searchResults);
+    } else {
+      els.searchResultsArea.innerHTML =
+        '<p class="empty-hint">Search Spotify\'s catalog (10 results per page to stay within personal-tier limits).</p>';
+    }
+  }
+}
+
+function handleVisibilityChange() {
+  if (isWindowHidden()) {
+    // Minimized / fully hidden: pause UI ticker & unmount DOM immediately
+    stopProgressTicker();
+    window.clearTimeout(hibernateTimer);
+    enterBackgroundHibernate();
+  } else if (!state.isFocused) {
+    // Unfocused (e.g. maximized behind Chrome / VS Code): pause UI ticker & skip DOM updates
+    // while keeping visual DOM intact for Alt+Tab; Rust trims Win32 working sets after 5s!
+    stopProgressTicker();
+  } else {
+    exitBackgroundHibernate();
+  }
+}
 
 const sdkPlayer = new SpotifySdkPlayer({
   getAccessToken: () => invoke('get_access_token'),
@@ -509,18 +661,18 @@ async function init() {
     window.__TAURI__.event.listen('featherplay-confirm-close', () => {
       openCloseLikesModal();
     });
+    window.__TAURI__.event.listen('featherplay-minimized', ({ payload }) => {
+      state.isMinimized = Boolean(payload);
+      handleVisibilityChange();
+    });
+    window.__TAURI__.event.listen('featherplay-focused', ({ payload }) => {
+      state.isFocused = Boolean(payload);
+      handleVisibilityChange();
+    });
   }
 
-  // Smooth local progress ticker while playing (zero API polling)
-  window.setInterval(() => {
-    if (state.playback.is_playing && !state.isSeeking && state.playback.duration_ms > 0) {
-      state.playback.position_ms = Math.min(
-        state.playback.position_ms + 500,
-        state.playback.duration_ms
-      );
-      renderProgress();
-    }
-  }, 500);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  startProgressTicker();
 
   await bootstrap();
 }
@@ -2597,9 +2749,26 @@ function applyPlaybackState(pb) {
   const prevUri = state.playback.current_track_uri;
   const prevPlaying = state.playback.is_playing;
   state.playback = { ...state.playback, ...pb };
+  state.lastPlaybackSyncAt = Date.now();
 
   if (pb.current_track_meta?.uri) {
     indexTrack(pb.current_track_meta);
+  }
+
+  // Keep lazy shuffle/sort queue advancing seamlessly even while hibernated in the background
+  if (
+    state.queueOutOfSync &&
+    state.queueDirtyFromUri &&
+    pb.current_track_uri &&
+    pb.current_track_uri !== state.queueDirtyFromUri
+  ) {
+    playAdjacentFromCurrentOrder(1).catch(() => {});
+    return;
+  }
+
+  // Skip all DOM mutations & cover decoding while window is minimized or unfocused in background
+  if (isWindowBackgrounded() || state.isHibernated) {
+    return;
   }
 
   els.iconPlay.classList.toggle('hidden', state.playback.is_playing);
@@ -2614,18 +2783,6 @@ function applyPlaybackState(pb) {
   renderProgress();
   renderNowPlayingMeta();
   renderHeroPlayButton();
-
-  // If user randomised/sorted/shuffled while a song was playing and it just finished naturally,
-  // seamlessly switch to the next track from the new order now.
-  if (
-    state.queueOutOfSync &&
-    state.queueDirtyFromUri &&
-    pb.current_track_uri &&
-    pb.current_track_uri !== state.queueDirtyFromUri
-  ) {
-    playAdjacentFromCurrentOrder(1).catch(() => {});
-    return;
-  }
 
   if (prevUri !== state.playback.current_track_uri || prevPlaying !== state.playback.is_playing) {
     renderTrackList();
