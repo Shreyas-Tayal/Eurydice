@@ -761,6 +761,15 @@ async function init() {
       state.isFocused = Boolean(payload);
       handleVisibilityChange();
     });
+    window.__TAURI__.event.listen('featherplay-taskbar-cmd', async ({ payload }) => {
+      try {
+        if (payload === 'prev') await smartPrevTrack();
+        else if (payload === 'playpause') await smartTogglePlay();
+        else if (payload === 'next') await smartNextTrack();
+      } catch (err) {
+        showToast(`${err}`, 'error');
+      }
+    });
   }
 
   document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -2966,6 +2975,11 @@ function applyPlaybackState(pb) {
 
   if (pb.current_track_meta?.uri) {
     indexTrack(pb.current_track_meta);
+  }
+
+  // Always keep Windows taskbar thumbnail Play/Pause icon synced even while minimized
+  if (prevPlaying !== state.playback.is_playing) {
+    invoke('set_taskbar_playing', { isPlaying: state.playback.is_playing }).catch(() => {});
   }
 
   // Keep lazy shuffle/sort queue advancing seamlessly even while hibernated in the background

@@ -3,6 +3,7 @@ mod config;
 mod mem_trim;
 mod mixes_bridge;
 mod spotify_api;
+mod taskbar_controls;
 
 use auth::AuthManager;
 use config::{AppPaths, AppSettings};
@@ -331,6 +332,11 @@ fn trim_background_memory() -> usize {
     mem_trim::trim_background_memory()
 }
 
+#[tauri::command]
+fn set_taskbar_playing(is_playing: bool, window: tauri::WebviewWindow) {
+    taskbar_controls::set_taskbar_playing(window, is_playing);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -352,6 +358,12 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(app_state)
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                taskbar_controls::init_taskbar_controls(window);
+            }
+            Ok(())
+        })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
@@ -430,6 +442,7 @@ pub fn run() {
             set_pending_likes_count,
             force_close_app,
             trim_background_memory,
+            set_taskbar_playing,
             search_spotify,
             get_artist_detail,
             get_album_detail,
