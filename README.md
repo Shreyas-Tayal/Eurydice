@@ -4,6 +4,8 @@ A lightweight, frameless native Windows desktop Spotify client built with **Rust
 
 Designed to run alongside official Spotify Desktop at **~4× lower active RAM (~200 MB vs ~842 MB)** and **38.6 MB backgrounded Working Set** with **0% idle CPU** and zero bloat (no Canvas videos, podcasts, audiobooks, Jam/Blend, or AI DJ).
 
+> **✦ [Launch Eurydice Web (Mac / Linux / Windows)](https://shreyas-tayal.github.io/Eurydice/)** — sign in with Spotify Premium (PKCE in Chrome/Firefox/Edge) **or** [**jump straight into the 1-Click Built-in Synth Demo**](https://shreyas-tayal.github.io/Eurydice/?demo=1) (zero login, zero download).
+
 ---
 
 ## Memory & Performance Benchmarks
@@ -27,7 +29,10 @@ Measured on Windows 11 across all processes (host + WebView2 / Chromium helpers)
 ### 1. Download
 Grab the latest **`Eurydice_*_x64-setup.exe`** installer (or **`Eurydice-portable-x64.exe`**) from the [**Releases**](../../releases) page — no Rust, Node.js, or build tools required.
 
-### 2. Connect Your Free Spotify Developer App (One-Time Setup)
+### 2. Try Immediately (No Spotify Account Needed)
+Click **✦ Preview Demo Mode (Built-in Synth Audio)** on the launch screen to explore the full UI offline with curated sample playlists, all 7 themes, `<1 ms` Fisher-Yates shuffle, sorting, collapsing banners, Liked Songs staging, taskbar hover controls, and a **built-in procedural Web Audio API synthesizer** that plays distinct ambient/lo-fi chord loops per track.
+
+### 3. Connect Your Free Spotify Developer App (Real 256 kbps AAC Streaming)
 Because Spotify's 2026 Developer Policy limits personal apps in Development Mode to 25 allowlisted accounts, Eurydice uses a quick **Bring-Your-Own Client ID** onboarding screen (saved locally in `%LOCALAPPDATA%\Eurydice\settings.json`, never uploaded anywhere):
 
 1. Launch **Eurydice** and click **Open ↗** to open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).

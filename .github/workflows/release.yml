@@ -19,12 +19,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Setup Rust stable
@@ -61,15 +61,21 @@ jobs:
           "name=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: Eurydice ${{ steps.tag.outputs.name }}
-          generate_release_notes: true
-          body: |
-            ### Quick Start (Windows 10 / 11)
-            1. Download **`Eurydice_*_x64-setup.exe`** (installer) or **`Eurydice-portable-x64.exe`** (no install needed).
-            2. Launch **Eurydice** — on first launch, click **Open ↗** to create a free personal Spotify Developer app, copy the `127.0.0.1` Redirect URI, paste your **Client ID**, and sign in.
-            3. Requires Spotify Premium (including Student) and Windows Edge WebView2 (pre-installed on Windows 11).
-          files: |
-            release-assets/*.exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.tag.outputs.name }}"
+          $notes = @'
+          ### Quick Start (Windows 10 / 11)
+          1. Download **`Eurydice_*_x64-setup.exe`** (installer) or **`Eurydice-portable-x64.exe`** (no install needed).
+          2. Launch **Eurydice** — on first launch, click **Open ↗** to create a free personal Spotify Developer app, copy the `127.0.0.1` Redirect URI, paste your **Client ID**, and sign in.
+          3. Requires Spotify Premium (including Student) and Windows Edge WebView2 (pre-installed on Windows 11).
+          '@
+          $files = Get-ChildItem release-assets/*.exe | ForEach-Object { $_.FullName }
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --clobber
+          } else {
+            gh release create $tag $files --title "Eurydice $tag" --notes $notes --generate-notes
+          }

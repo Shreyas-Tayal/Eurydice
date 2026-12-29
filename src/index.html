@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Eurydice</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a855f7' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7'/%3E%3Cline x1='8.7' y1='8.6' x2='8.7' y2='15.6' stroke='%23ec4899'/%3E%3Cline x1='12' y1='6.8' x2='12' y2='17' stroke='%23ec4899'/%3E%3Cline x1='15.3' y1='8.6' x2='15.3' y2='15.6' stroke='%23ec4899'/%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -91,7 +96,7 @@
               <label for="input-device-name">Connect Device Name</label>
               <input id="input-device-name" type="text" value="Eurydice" />
             </div>
-            <div>
+            <div class="desktop-only-port">
               <label for="input-redirect-port">Callback Port</label>
               <input id="input-redirect-port" type="number" min="1024" max="65535" value="43821" />
             </div>
@@ -104,6 +109,14 @@
           </div>
           <p id="auth-status-text" class="auth-status"></p>
         </form>
+
+        <div class="auth-demo-divider"><span>or try without signing in</span></div>
+        <button id="btn-enter-demo" class="btn btn-secondary btn-demo-entry" type="button">
+          ✦ Preview Demo Mode (Built-in Synth Audio)
+        </button>
+        <p class="auth-demo-hint">
+          Offline preview powered by a built-in Web Audio synthesizer — no Spotify account or Premium required.
+        </p>
       </div>
     </section>
 
@@ -529,6 +542,14 @@
             </div>
             <div id="album-content" class="subview-scroll"></div>
           </div>
+
+          <!-- Mood & Spotify Playlists Browser View -->
+          <div id="moods-view" class="view-pane hidden">
+            <div class="subview-topbar">
+              <button id="btn-moods-back" class="btn btn-ghost btn-sm" type="button">← Home</button>
+            </div>
+            <div id="moods-content" class="subview-scroll moods-scroll"></div>
+          </div>
         </main>
       </div>
 
@@ -723,6 +744,13 @@
                 Scan Spotify
               </button>
             </div>
+            <input
+              id="input-discovered-mix-filter"
+              class="discovered-mix-filter hidden"
+              type="search"
+              placeholder="Search discovered mood &amp; mix playlists..."
+              autocomplete="off"
+            />
             <div id="discovered-mixes-list" class="discovered-mixes-list">
               <p class="empty-hint">Click <strong>Scan Spotify</strong> to list your Mood mixes, Genre/Decade mixes, On Repeat, and saved Spotify playlists.</p>
             </div>
@@ -781,23 +809,25 @@
             <option value="emerald">Classic Emerald</option>
           </select>
 
-          <label for="modal-client-id">Spotify Client ID</label>
-          <input id="modal-client-id" type="text" required />
+          <div class="auth-only-setting">
+            <label for="modal-client-id">Spotify Client ID</label>
+            <input id="modal-client-id" type="text" required />
 
-          <div class="form-row-2">
-            <div>
-              <label for="modal-device-name">Connect Device Name</label>
-              <input id="modal-device-name" type="text" required />
+            <div class="form-row-2">
+              <div>
+                <label for="modal-device-name">Connect Device Name</label>
+                <input id="modal-device-name" type="text" required />
+              </div>
+              <div class="desktop-only-port">
+                <label for="modal-redirect-port">Callback Port</label>
+                <input id="modal-redirect-port" type="number" min="1024" max="65535" required />
+              </div>
             </div>
-            <div>
-              <label for="modal-redirect-port">Callback Port</label>
-              <input id="modal-redirect-port" type="number" min="1024" max="65535" required />
-            </div>
-          </div>
 
-          <div class="modal-footer">
-            <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Local Cache</button>
-            <button class="btn btn-primary" type="submit">Save Settings</button>
+            <div class="modal-footer">
+              <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Local Cache</button>
+              <button class="btn btn-primary" type="submit">Save Settings</button>
+            </div>
           </div>
         </form>
       </div>

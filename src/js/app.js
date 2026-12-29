@@ -8,15 +8,55 @@ import {
   fuzzyScore,
 } from './search.js';
 import { SpotifySdkPlayer } from './sdk-player.js';
+import { createDemoBackend, DemoSynthPlayer } from './demo-mode.js';
+import { createWebSpotifyBackend } from './web-spotify.js';
 import { showToast } from './toast.js';
 
-const { invoke } = window.__TAURI__.core;
+const IS_TAURI = Boolean(window.__TAURI__?.core?.invoke);
+const rawInvoke = IS_TAURI ? window.__TAURI__.core.invoke : async () => null;
+const RELEASES_URL = 'https://github.com/Shreyas-Tayal/Eurydice/releases';
+
+const webBackend = IS_TAURI ? null : createWebSpotifyBackend();
+let demoBackend = null;
+let demoSynth = null;
+
+const DEMO_INTERCEPTED_CMDS = new Set([
+  'get_playlists',
+  'get_playlist_tracks',
+  'get_liked_songs',
+  'get_liked_uris',
+  'push_liked_changes',
+  'get_artist_detail',
+  'get_album_detail',
+  'search_spotify',
+  'get_remote_playback_state',
+  'save_volume',
+  'clear_cache',
+]);
+
+async function invoke(cmd, args = {}) {
+  if (state?.isDemoMode && demoBackend && DEMO_INTERCEPTED_CMDS.has(cmd)) {
+    return demoBackend.handleInvoke(cmd, args);
+  }
+  if (!IS_TAURI && webBackend) {
+    if (cmd === 'open_external_url' && args?.url) {
+      window.open(args.url, '_blank', 'noopener,noreferrer');
+      return null;
+    }
+    return webBackend.handleInvoke(cmd, args);
+  }
+  return rawInvoke(cmd, args);
+}
 
 const state = {
+  isDemoMode: false,
   bootstrap: null,
   playlists: [],
-  activeView: 'home', // 'home' | 'playlist' | 'search' | 'artist' | 'album'
+  activeView: 'home', // 'home' | 'moods' | 'playlist' | 'search' | 'artist' | 'album'
   navHistory: [],
+  moodsFilter: '',
+  moodsSort: 'last_played',
+  lastPlayedByPlaylist: new Map(), // playlistId (or 'liked') -> epochMs
   activePlaylistId: null, // 'liked' or Spotify playlist id
   activePlaylistMeta: null,
   playingContext: null, // { type: 'playlist' | 'album' | 'artist', id: string }
@@ -25,6 +65,7 @@ const state = {
   isRefreshingMixes: false,
   isScanningMixes: false,
   discoveredMixes: [],
+  discoveredMixFilter: '',
   selectedDiscoveredUris: new Set(),
   selectedChecklistIds: new Set(),
   dismissedStaleIds: new Set(),
@@ -94,6 +135,56 @@ function indexTrack(track) {
 }
 
 const PENDING_LIKES_KEY = 'eurydice_pending_likes_v1';
+const LAST_PLAYED_KEY = 'eurydice_last_played_v1';
+const LAST_PLAYED_MAX_ENTRIES = 60;
+const LAST_PLAYED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const RECENTLY_PLAYED_SHELF_LIMIT = 10;
+
+function pruneLastPlayedMap() {
+  const cutoff = Date.now() - LAST_PLAYED_MAX_AGE_MS;
+  const fresh = Array.from(state.lastPlayedByPlaylist.entries())
+    .filter(([, ts]) => typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, LAST_PLAYED_MAX_ENTRIES);
+  state.lastPlayedByPlaylist = new Map(fresh);
+  return fresh;
+}
+
+function loadLastPlayedFromStorage() {
+  state.lastPlayedByPlaylist.clear();
+  try {
+    const raw = localStorage.getItem(LAST_PLAYED_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const cutoff = Date.now() - LAST_PLAYED_MAX_AGE_MS;
+      for (const [id, ts] of Object.entries(parsed)) {
+        if (typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff) {
+          state.lastPlayedByPlaylist.set(id, ts);
+        }
+      }
+      pruneLastPlayedMap();
+    }
+  } catch {
+    // Ignore malformed storage
+  }
+}
+
+function saveLastPlayedToStorage() {
+  if (state.isDemoMode) return;
+  try {
+    const entries = pruneLastPlayedMap();
+    localStorage.setItem(LAST_PLAYED_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function recordPlaylistPlayed(playlistId) {
+  if (!playlistId) return;
+  state.lastPlayedByPlaylist.set(playlistId, Date.now());
+  saveLastPlayedToStorage();
+}
 
 function loadPendingLikesFromStorage() {
   try {
@@ -118,6 +209,7 @@ function loadPendingLikesFromStorage() {
 }
 
 function savePendingLikesToStorage() {
+  if (state.isDemoMode) return;
   try {
     const payload = {
       likes: Array.from(state.pendingLikes.values()),
@@ -154,11 +246,11 @@ function applyLikeButtonState(btn, uri) {
   btn.setAttribute('aria-pressed', String(liked));
   btn.dataset.tooltip = liked
     ? pending
-      ? 'Liked locally (click to undo)'
-      : 'Remove from Liked Songs (staged locally)'
+      ? 'Syncing to Liked Songs...'
+      : 'Remove from Liked Songs'
     : pending
-      ? 'Unliked locally (click to restore)'
-      : 'Save to Liked Songs (staged locally)';
+      ? 'Removing from Liked Songs...'
+      : 'Save to Liked Songs';
 }
 
 function createTrackLikeButton(track) {
@@ -240,6 +332,19 @@ function updateLikeUiEverywhere(uri) {
   renderPendingLikesUi();
 }
 
+let autoPushLikesTimer = null;
+let autoPushLikesQueued = false;
+
+function scheduleAutoPushLikes() {
+  window.clearTimeout(autoPushLikesTimer);
+  const total = state.pendingLikes.size + state.pendingUnlikes.size;
+  if (total === 0) return;
+  autoPushLikesTimer = window.setTimeout(() => {
+    autoPushLikesTimer = null;
+    pushPendingLikesToSpotify({ silent: true });
+  }, 650);
+}
+
 function toggleTrackLikeLocal(track) {
   if (!track?.uri || !track.uri.startsWith('spotify:track:')) return;
   const uri = track.uri;
@@ -251,7 +356,7 @@ function toggleTrackLikeLocal(track) {
     } else if (state.serverLikedUris.has(uri)) {
       state.pendingUnlikes.add(uri);
     }
-    showToast(`Removed "${track.name || 'Track'}" (staged locally)`);
+    showToast(`Removed "${track.name || 'Track'}" from Liked Songs`);
   } else {
     if (state.pendingUnlikes.has(uri)) {
       state.pendingUnlikes.delete(uri);
@@ -261,7 +366,7 @@ function toggleTrackLikeLocal(track) {
         added_at: track.added_at || new Date().toISOString(),
       });
     }
-    showToast(`Liked "${track.name || 'Track'}" (staged — click Push to sync)`);
+    showToast(`Saved "${track.name || 'Track'}" to Liked Songs`);
   }
 
   savePendingLikesToStorage();
@@ -270,10 +375,14 @@ function toggleTrackLikeLocal(track) {
   if (state.activeView === 'playlist' && state.activePlaylistId === 'liked') {
     setLoadedTracks(buildEffectiveLikedTracks());
   }
+
+  scheduleAutoPushLikes();
 }
 
 function discardPendingLikes() {
   if (state.isPushingLikes) return;
+  window.clearTimeout(autoPushLikesTimer);
+  autoPushLikesTimer = null;
   state.pendingLikes.clear();
   state.pendingUnlikes.clear();
   savePendingLikesToStorage();
@@ -284,26 +393,36 @@ function discardPendingLikes() {
   if (state.activeView === 'playlist' && state.activePlaylistId === 'liked') {
     setLoadedTracks(buildEffectiveLikedTracks());
   }
-  showToast('Discarded staged Liked Songs changes');
+  showToast('Discarded pending Liked Songs changes');
 }
 
-async function pushPendingLikesToSpotify() {
-  if (state.isPushingLikes) return false;
+async function pushPendingLikesToSpotify(opts = {}) {
+  const silent = Boolean(opts && opts.silent === true);
+  if (state.isPushingLikes) {
+    autoPushLikesQueued = true;
+    return false;
+  }
+  window.clearTimeout(autoPushLikesTimer);
+  autoPushLikesTimer = null;
+
   const addUris = Array.from(state.pendingLikes.keys());
   const removeUris = Array.from(state.pendingUnlikes.values());
   if (addUris.length === 0 && removeUris.length === 0) return true;
 
   state.isPushingLikes = true;
   renderPendingLikesUi();
-  showToast('Pushing Liked Songs changes to Spotify...');
+  if (!silent) {
+    showToast('Pushing Liked Songs changes to Spotify...');
+  }
 
   try {
     const freshTracks = await invoke('push_liked_changes', { addUris, removeUris });
     state.serverLikedUris = new Set(freshTracks.map((t) => t.uri));
     state.serverLikedTracks =
       state.activeView === 'playlist' && state.activePlaylistId === 'liked' ? freshTracks : [];
-    state.pendingLikes.clear();
-    state.pendingUnlikes.clear();
+    // Only clear the URIs included in this batch so clicks made mid-flight are preserved
+    for (const uri of addUris) state.pendingLikes.delete(uri);
+    for (const uri of removeUris) state.pendingUnlikes.delete(uri);
     savePendingLikesToStorage();
 
     document.querySelectorAll('.like-btn[data-like-uri]').forEach((btn) => {
@@ -315,17 +434,25 @@ async function pushPendingLikesToSpotify() {
       setLoadedTracks(buildEffectiveLikedTracks());
     }
 
-    const parts = [];
-    if (addUris.length > 0) parts.push(`${addUris.length} ${addUris.length === 1 ? 'like' : 'likes'}`);
-    if (removeUris.length > 0) parts.push(`${removeUris.length} ${removeUris.length === 1 ? 'removal' : 'removals'}`);
-    showToast(`Pushed ${parts.join(' & ')} to Spotify`);
+    if (!silent) {
+      const parts = [];
+      if (addUris.length > 0) parts.push(`${addUris.length} ${addUris.length === 1 ? 'like' : 'likes'}`);
+      if (removeUris.length > 0) parts.push(`${removeUris.length} ${removeUris.length === 1 ? 'removal' : 'removals'}`);
+      showToast(`Pushed ${parts.join(' & ')} to Spotify`);
+    }
     return true;
   } catch (err) {
-    showToast(`${err}`, 'error');
+    showToast(`Syncing likes failed (saved locally): ${err}`, 'error');
     return false;
   } finally {
     state.isPushingLikes = false;
     renderPendingLikesUi();
+    if (autoPushLikesQueued && (state.pendingLikes.size > 0 || state.pendingUnlikes.size > 0)) {
+      autoPushLikesQueued = false;
+      scheduleAutoPushLikes();
+    } else {
+      autoPushLikesQueued = false;
+    }
   }
 }
 
@@ -414,6 +541,7 @@ function enterBackgroundHibernate() {
   // Unmount all UI DOM trees & cover art so Chromium frees decoded full-res bitmaps while minimized.
   // Spotify Web Playback SDK runs in its own hidden iframe so 256 kbps AAC playback is untouched.
   els.homeContent.innerHTML = '';
+  if (els.moodsContent) els.moodsContent.innerHTML = '';
   els.trackList.innerHTML = '';
   state.virtualRangeKey = '';
   els.artistContent.innerHTML = '';
@@ -478,6 +606,9 @@ function exitBackgroundHibernate() {
       renderAlbumPage(state.activeAlbum);
     } else if (state.activeView === 'artist' && state.activeArtist) {
       renderArtistPage(state.activeArtist);
+    } else if (state.activeView === 'search' && state.searchResults) {
+      const tracksSection = document.getElementById('search-tracks-section');
+      if (tracksSection) renderSearchTracksSection(tracksSection, state.searchResults);
     }
     return;
   }
@@ -490,6 +621,8 @@ function exitBackgroundHibernate() {
 
   if (state.activeView === 'home') {
     renderHomePage();
+  } else if (state.activeView === 'moods') {
+    renderMoodsPage();
   } else if (state.activeView === 'playlist') {
     for (const t of state.originalTracks) indexTrack(t);
     renderHero(state.activePlaylistMeta, state.displayTracks);
@@ -523,8 +656,8 @@ function handleVisibilityChange() {
     stopRemotePlaybackPoll();
   } else {
     exitBackgroundHibernate();
-    if (!sdkPlayer.isActiveDevice) {
-      syncRemotePlaybackState(true);
+    if (!sdkPlayer.isActiveDevice || !state.playback.is_playing) {
+      syncRemotePlaybackState(true, { forceCheck: true });
     }
   }
 }
@@ -553,24 +686,26 @@ function ensureRemotePlaybackPoll() {
   }, 5000);
 }
 
-async function syncRemotePlaybackState(silent = true) {
-  if (sdkPlayer.isActiveDevice) {
+async function syncRemotePlaybackState(silent = true, { forceCheck = false } = {}) {
+  if (!forceCheck && sdkPlayer.isActiveDevice) {
     stopRemotePlaybackPoll();
     return null;
   }
   try {
     const remote = await invoke('get_remote_playback_state');
-    if (sdkPlayer.isActiveDevice) return null;
+    if (!forceCheck && sdkPlayer.isActiveDevice) return null;
     if (!remote) {
-      applyPlaybackState({
-        is_active_local: false,
-        remote_device_id: null,
-        remote_device_name: null,
-        is_playing: false,
-        status_message: sdkPlayer.connected
-          ? `${state.playback.device_name} • 256 kbps AAC`
-          : 'Disconnected',
-      });
+      if (!sdkPlayer.isActiveDevice) {
+        applyPlaybackState({
+          is_active_local: false,
+          remote_device_id: null,
+          remote_device_name: null,
+          is_playing: false,
+          status_message: sdkPlayer.connected
+            ? `${state.playback.device_name} • 256 kbps AAC`
+            : 'Disconnected',
+        });
+      }
       stopRemotePlaybackPoll();
       return null;
     }
@@ -580,6 +715,9 @@ async function syncRemotePlaybackState(silent = true) {
       stopRemotePlaybackPoll();
       return null;
     }
+
+    // Spotify confirmed another device (e.g. phone) is active — clear any stale local flag
+    sdkPlayer.isActiveDevice = false;
 
     const deviceLabel = remote.device_name || 'Another Device';
     applyPlaybackState({
@@ -648,6 +786,9 @@ const els = {
 
   homeView: document.getElementById('home-view'),
   homeContent: document.getElementById('home-content'),
+  moodsView: document.getElementById('moods-view'),
+  moodsContent: document.getElementById('moods-content'),
+  btnMoodsBack: document.getElementById('btn-moods-back'),
   playlistView: document.getElementById('playlist-view'),
   searchView: document.getElementById('search-view'),
   artistView: document.getElementById('artist-view'),
@@ -729,6 +870,7 @@ const els = {
   inputCustomMixUrl: document.getElementById('input-custom-mix-url'),
   btnMirrorCustomUrl: document.getElementById('btn-mirror-custom-url'),
   btnScanSpotifyMixes: document.getElementById('btn-scan-spotify-mixes'),
+  inputDiscoveredMixFilter: document.getElementById('input-discovered-mix-filter'),
   discoveredMixesList: document.getElementById('discovered-mixes-list'),
   addMixSelectedCount: document.getElementById('add-mix-selected-count'),
   btnMirrorSelectedMixes: document.getElementById('btn-mirror-selected-mixes'),
@@ -826,9 +968,15 @@ function setupFramelessWindowControls() {
 }
 
 async function init() {
+  if (!IS_TAURI) {
+    document.body.classList.add('is-web-preview');
+  }
   applyTheme(state.theme);
-  setupFramelessWindowControls();
+  if (IS_TAURI) {
+    setupFramelessWindowControls();
+  }
   loadPendingLikesFromStorage();
+  loadLastPlayedFromStorage();
   bindEvents();
   renderSortMenu();
   renderViewMode();
@@ -837,6 +985,7 @@ async function init() {
 
   window.addEventListener('beforeunload', () => {
     sdkPlayer.disconnect();
+    demoSynth?.stop();
   });
 
   if (window.__TAURI__?.event?.listen) {
@@ -869,11 +1018,22 @@ async function init() {
 }
 
 async function bootstrap() {
+  if (!IS_TAURI && webBackend) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('demo') === '1') {
+      await enterDemoMode();
+      return;
+    }
+    const cb = await webBackend.handleOAuthCallbackIfPresent();
+    if (cb.handled && cb.error) {
+      showToast(cb.error, 'error');
+    }
+  }
   try {
     const info = await invoke('get_bootstrap_state');
     state.bootstrap = info;
     els.inputClientId.value = info.client_id || '';
-    els.inputDeviceName.value = info.device_name || 'Eurydice';
+    els.inputDeviceName.value = info.device_name || (IS_TAURI ? 'Eurydice' : 'Eurydice Web');
     els.inputRedirectPort.value = info.redirect_port || 43821;
     els.setupRedirectUri.textContent = info.redirect_uri;
 
@@ -929,7 +1089,14 @@ function showAppShell(user) {
 function renderUser(user) {
   if (!user) return;
   els.userName.textContent = user.display_name || user.id;
-  els.userTier.textContent = user.product ? `${user.product} plan` : 'Spotify';
+  els.userTier.textContent = state.isDemoMode
+    ? 'Built-in Synth Demo'
+    : user.product
+      ? `${user.product} plan`
+      : 'Spotify';
+  if (els.btnLogout) {
+    els.btnLogout.dataset.tooltip = state.isDemoMode ? 'Exit Demo & Sign In' : 'Sign out';
+  }
   els.userAvatar.innerHTML = '';
   if (user.avatar_url) {
     const img = document.createElement('img');
@@ -941,6 +1108,95 @@ function renderUser(user) {
   }
 }
 
+async function enterDemoMode() {
+  sdkPlayer.disconnect();
+  stopRemotePlaybackPoll();
+  demoBackend = createDemoBackend();
+  demoSynth?.stop();
+  demoSynth = new DemoSynthPlayer({
+    onStateChange: (partial) => applyPlaybackState(partial),
+    getTrackByUri: (uri) => demoBackend.getTrackByUri(uri) || state.trackIndexByUri.get(uri),
+  });
+
+  state.isDemoMode = true;
+  document.body.classList.add('is-demo-mode');
+  state.pendingLikes.clear();
+  state.pendingUnlikes.clear();
+  state.serverLikedUris.clear();
+  state.serverLikedTracks = [];
+  state.trackIndexByUri.clear();
+  const now = Date.now();
+  state.lastPlayedByPlaylist = new Map([
+    ['demo_pl_coding', now - 12 * 60 * 1000],
+    ['demo_pl_focus', now - 48 * 60 * 1000],
+    ['demo_pl_daylist', now - 2 * 60 * 60 * 1000],
+    ['liked', now - 4 * 60 * 60 * 1000],
+  ]);
+  state.activePlaylistId = null;
+  state.activePlaylistMeta = null;
+  state.activeView = 'home';
+  state.bootstrap = {
+    ...(state.bootstrap || {}),
+    is_authenticated: true,
+    user: demoBackend.demoUser,
+    device_name: 'Built-in Synth',
+  };
+
+  renderPendingLikesUi();
+  showAppShell(demoBackend.demoUser);
+  applyPlaybackState({
+    connected: true,
+    is_active_local: true,
+    device_id: 'eurydice_demo_synth',
+    device_name: 'Built-in Synth',
+    remote_device_id: null,
+    remote_device_name: null,
+    is_playing: false,
+    current_track_uri: null,
+    current_track_meta: null,
+    position_ms: 0,
+    duration_ms: 0,
+    status_message: 'Built-in Web Audio Synth (Demo)',
+  });
+
+  await loadLibrary(false);
+  showToast('Demo Mode active — click Play on any track to hear the built-in Web Audio synth!');
+}
+
+function exitDemoMode() {
+  demoSynth?.stop();
+  demoSynth = null;
+  demoBackend = null;
+  state.isDemoMode = false;
+  document.body.classList.remove('is-demo-mode');
+  state.playlists = [];
+  state.activePlaylistId = null;
+  state.activePlaylistMeta = null;
+  state.originalTracks = [];
+  state.displayTracks = [];
+  state.filteredTracks = [];
+  state.pendingLikes.clear();
+  state.pendingUnlikes.clear();
+  state.serverLikedUris.clear();
+  state.serverLikedTracks = [];
+  state.trackIndexByUri.clear();
+  loadPendingLikesFromStorage();
+  loadLastPlayedFromStorage();
+  renderPendingLikesUi();
+  applyPlaybackState({
+    connected: false,
+    is_active_local: false,
+    is_playing: false,
+    current_track_uri: null,
+    current_track_meta: null,
+    position_ms: 0,
+    duration_ms: 0,
+    status_message: 'Disconnected',
+  });
+  showAuthScreen();
+  showToast('Exited Demo Mode — sign in with Spotify anytime');
+}
+
 async function loadLibrary(forceRefresh) {
   try {
     const playlists = await invoke('get_playlists', { forceRefresh });
@@ -948,6 +1204,8 @@ async function loadLibrary(forceRefresh) {
     renderSidebarPlaylists();
     if (state.activeView === 'home') {
       renderHomePage();
+    } else if (state.activeView === 'moods') {
+      renderMoodsPage();
     }
     updateViewVisibility();
     // Pull lightweight URI-only Liked Songs index in background so heart indicators work everywhere
@@ -1111,11 +1369,207 @@ function getTimeGreeting() {
   return 'Good evening';
 }
 
+function getMoodAndOtherPlaylists() {
+  return state.playlists
+    .filter((p) => isAutogeneratedMixPlaylist(p) && !isCoreOrDailyMixPlaylist(p))
+    .sort((a, b) => {
+      const ta = state.lastPlayedByPlaylist.get(a.id) || 0;
+      const tb = state.lastPlayedByPlaylist.get(b.id) || 0;
+      if (tb !== ta) return tb - ta;
+      return mixSortRank(a) - mixSortRank(b) || a.name.localeCompare(b.name);
+    });
+}
+
+function getRecentlyPlayedPlaylists(limit = RECENTLY_PLAYED_SHELF_LIMIT) {
+  const byId = new Map(state.playlists.map((p) => [p.id, p]));
+  const items = [];
+  const cutoff = Date.now() - LAST_PLAYED_MAX_AGE_MS;
+  const sortedEntries = Array.from(state.lastPlayedByPlaylist.entries())
+    .filter(([, ts]) => ts >= cutoff)
+    .sort((a, b) => b[1] - a[1]);
+
+  for (const [id] of sortedEntries) {
+    if (items.length >= limit) break;
+    if (id === 'liked') {
+      const likedCount = Math.max(
+        0,
+        state.serverLikedUris.size + state.pendingLikes.size - state.pendingUnlikes.size
+      );
+      items.push({
+        id: 'liked',
+        name: 'Liked Songs',
+        isLiked: true,
+        track_count: likedCount,
+        image_url: null,
+      });
+      continue;
+    }
+    const pl = byId.get(id);
+    if (pl) items.push(pl);
+  }
+  return items;
+}
+
 function openHomePage() {
   state.activeView = 'home';
   updateViewVisibility();
   renderSidebarPlaylists();
   renderHomePage();
+}
+
+function openMoodsPage() {
+  state.activeView = 'moods';
+  updateViewVisibility();
+  renderSidebarPlaylists();
+  renderMoodsPage();
+}
+
+function renderMoodsGridOnly() {
+  const grid = document.getElementById('moods-grid');
+  const countEl = document.getElementById('moods-count-label');
+  if (!grid) return;
+
+  const allMoods = getMoodAndOtherPlaylists();
+  const q = (state.moodsFilter || '').trim().toLowerCase();
+  let filtered = allMoods.filter((pl) => {
+    if (!q) return true;
+    const title = cleanMixTitle(pl.name).toLowerCase();
+    return title.includes(q) || fuzzyScore(q, title) > 0;
+  });
+
+  if (state.moodsSort === 'tracks') {
+    filtered = filtered.slice().sort((a, b) => (b.track_count || 0) - (a.track_count || 0) || a.name.localeCompare(b.name));
+  } else if (state.moodsSort === 'recent') {
+    filtered = filtered.slice().sort((a, b) => (b.last_synced_at || 0) - (a.last_synced_at || 0) || a.name.localeCompare(b.name));
+  } else if (state.moodsSort === 'stale') {
+    filtered = filtered.slice().sort((a, b) => {
+      const sa = predictMixStaleness(a)?.stale ? 0 : 1;
+      const sb = predictMixStaleness(b)?.stale ? 0 : 1;
+      return sa - sb || a.name.localeCompare(b.name);
+    });
+  } else if (state.moodsSort === 'name') {
+    filtered = filtered.slice().sort((a, b) => cleanMixTitle(a.name).localeCompare(cleanMixTitle(b.name)));
+  } else {
+    // Default: most recently played mood playlists first
+    filtered = filtered.slice().sort((a, b) => {
+      const ta = state.lastPlayedByPlaylist.get(a.id) || 0;
+      const tb = state.lastPlayedByPlaylist.get(b.id) || 0;
+      if (tb !== ta) return tb - ta;
+      return cleanMixTitle(a.name).localeCompare(cleanMixTitle(b.name));
+    });
+  }
+
+  if (countEl) {
+    countEl.textContent = q
+      ? `${filtered.length} of ${allMoods.length} playlists`
+      : `${allMoods.length} ${allMoods.length === 1 ? 'playlist' : 'playlists'}`;
+  }
+
+  grid.innerHTML = '';
+  if (filtered.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-hint';
+    empty.textContent = q
+      ? `No mood playlists match "${state.moodsFilter.trim()}".`
+      : 'No mood playlists added yet. Click "+ Add Mood / Mix" to scan Spotify or paste a playlist link.';
+    grid.appendChild(empty);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  filtered.forEach((pl) => frag.appendChild(buildHomePlaylistCard(pl, 'mood')));
+  grid.appendChild(frag);
+}
+
+function renderMoodsPage() {
+  if (!els.moodsContent) return;
+  const allMoods = getMoodAndOtherPlaylists();
+
+  els.moodsContent.innerHTML = '';
+  const frag = document.createDocumentFragment();
+
+  const header = document.createElement('div');
+  header.className = 'moods-header';
+  header.innerHTML = `
+    <div>
+      <h1 class="moods-title">Mood &amp; Spotify Playlists</h1>
+      <p class="moods-sub">Browse, search, and quick-play all your mirrored mood, genre, and editorial playlists.</p>
+    </div>
+  `;
+
+  if (!state.isDemoMode) {
+    const actions = document.createElement('div');
+    actions.className = 'home-header-actions';
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-primary';
+    addBtn.textContent = '+ Add Mood / Mix';
+    addBtn.disabled = state.isRefreshingMixes;
+    addBtn.addEventListener('click', openAddMixModal);
+
+    const checklistBtn = document.createElement('button');
+    checklistBtn.type = 'button';
+    checklistBtn.className = 'btn btn-ghost';
+    checklistBtn.textContent = '☑ Sync Checklist';
+    checklistBtn.disabled = state.isRefreshingMixes;
+    checklistBtn.addEventListener('click', openMixesModalAndCheck);
+
+    actions.append(addBtn, checklistBtn);
+    header.appendChild(actions);
+  }
+  frag.appendChild(header);
+
+  const controls = document.createElement('div');
+  controls.className = 'moods-controls-bar';
+
+  const filterInput = document.createElement('input');
+  filterInput.id = 'input-moods-filter';
+  filterInput.type = 'search';
+  filterInput.className = 'moods-filter-input';
+  filterInput.placeholder = 'Filter mood playlists (Ctrl+F)...';
+  filterInput.autocomplete = 'off';
+  filterInput.value = state.moodsFilter || '';
+  filterInput.addEventListener('input', (e) => {
+    state.moodsFilter = e.target.value;
+    renderMoodsGridOnly();
+  });
+
+  const right = document.createElement('div');
+  right.className = 'moods-controls-right';
+
+  const countLabel = document.createElement('span');
+  countLabel.id = 'moods-count-label';
+  countLabel.className = 'moods-count-label';
+  countLabel.textContent = `${allMoods.length} ${allMoods.length === 1 ? 'playlist' : 'playlists'}`;
+
+  const sortSelect = document.createElement('select');
+  sortSelect.className = 'moods-sort-select';
+  sortSelect.setAttribute('aria-label', 'Sort mood playlists');
+  sortSelect.innerHTML = `
+    <option value="last_played">Sort: Recently Played</option>
+    <option value="name">Sort: A → Z</option>
+    <option value="tracks">Sort: Most Tracks</option>
+    <option value="recent">Sort: Recently Synced</option>
+    <option value="stale">Sort: Out of Sync First</option>
+  `;
+  sortSelect.value = state.moodsSort || 'last_played';
+  sortSelect.addEventListener('change', (e) => {
+    state.moodsSort = e.target.value;
+    renderMoodsGridOnly();
+  });
+
+  right.append(countLabel, sortSelect);
+  controls.append(filterInput, right);
+  frag.appendChild(controls);
+
+  const grid = document.createElement('div');
+  grid.id = 'moods-grid';
+  grid.className = 'moods-grid';
+  frag.appendChild(grid);
+
+  els.moodsContent.appendChild(frag);
+  renderMoodsGridOnly();
 }
 
 function renderHomePage() {
@@ -1129,52 +1583,96 @@ function renderHomePage() {
   header.innerHTML = `
     <div>
       <h1 class="home-greeting">${getTimeGreeting()}${userName ? `, ${escapeHtml(userName)}` : ''}</h1>
-      <p class="home-sub">Your autogenerated mixes &amp; library — zero bloat.</p>
+      <p class="home-sub">${
+        state.isDemoMode
+          ? 'Interactive Demo Mode — built-in Web Audio synth preview (no Spotify account linked).'
+          : 'Your autogenerated mixes &amp; library — zero bloat.'
+      }</p>
     </div>
   `;
   const headerActions = document.createElement('div');
   headerActions.className = 'home-header-actions';
 
-  const addMixBtn = document.createElement('button');
-  addMixBtn.type = 'button';
-  addMixBtn.className = 'btn btn-ghost';
-  addMixBtn.textContent = '+ Add Mood / Mix';
-  addMixBtn.disabled = state.isRefreshingMixes;
-  addMixBtn.addEventListener('click', openAddMixModal);
+  if (state.isDemoMode) {
+    if (!IS_TAURI) {
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'btn btn-ghost';
+      dlBtn.textContent = 'Windows App (.exe) ↗';
+      dlBtn.addEventListener('click', () => window.open(RELEASES_URL, '_blank', 'noopener,noreferrer'));
+      headerActions.appendChild(dlBtn);
+    }
+    const signInBtn = document.createElement('button');
+    signInBtn.type = 'button';
+    signInBtn.className = 'btn btn-primary';
+    signInBtn.textContent = 'Sign in with Spotify';
+    signInBtn.addEventListener('click', exitDemoMode);
+    headerActions.appendChild(signInBtn);
+  } else if (!IS_TAURI) {
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'btn btn-ghost';
+    dlBtn.textContent = 'Windows App (.exe) ↗';
+    dlBtn.addEventListener('click', () => window.open(RELEASES_URL, '_blank', 'noopener,noreferrer'));
+    headerActions.appendChild(dlBtn);
+  } else {
+    const addMixBtn = document.createElement('button');
+    addMixBtn.type = 'button';
+    addMixBtn.className = 'btn btn-ghost';
+    addMixBtn.textContent = '+ Add Mood / Mix';
+    addMixBtn.disabled = state.isRefreshingMixes;
+    addMixBtn.addEventListener('click', openAddMixModal);
 
-  const checklistBtn = document.createElement('button');
-  checklistBtn.type = 'button';
-  checklistBtn.className = 'btn btn-ghost';
-  checklistBtn.textContent = '☑ Sync Checklist';
-  checklistBtn.disabled = state.isRefreshingMixes;
-  checklistBtn.dataset.tooltip = 'Pick specific mixes or mood playlists to sync';
-  checklistBtn.addEventListener('click', openMixesModalAndCheck);
+    const checklistBtn = document.createElement('button');
+    checklistBtn.type = 'button';
+    checklistBtn.className = 'btn btn-ghost';
+    checklistBtn.textContent = '☑ Sync Checklist';
+    checklistBtn.disabled = state.isRefreshingMixes;
+    checklistBtn.dataset.tooltip = 'Pick specific mixes or mood playlists to sync';
+    checklistBtn.addEventListener('click', openMixesModalAndCheck);
 
-  const refreshBtn = document.createElement('button');
-  refreshBtn.type = 'button';
-  refreshBtn.className = 'btn btn-secondary';
-  refreshBtn.textContent = state.isRefreshingMixes ? 'Refreshing...' : '✦ Refresh Mixes';
-  refreshBtn.disabled = state.isRefreshingMixes;
-  refreshBtn.dataset.tooltip = 'Refresh Daylist, Discover Weekly & Daily Mix 1–6';
-  refreshBtn.addEventListener('click', handleRefreshMixesClick);
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'btn btn-secondary';
+    refreshBtn.textContent = state.isRefreshingMixes ? 'Refreshing...' : '✦ Refresh Mixes';
+    refreshBtn.disabled = state.isRefreshingMixes;
+    refreshBtn.dataset.tooltip = 'Refresh Daylist, Discover Weekly & Daily Mix 1–6';
+    refreshBtn.addEventListener('click', handleRefreshMixesClick);
 
-  headerActions.append(addMixBtn, checklistBtn, refreshBtn);
+    headerActions.append(addMixBtn, checklistBtn, refreshBtn);
+  }
   header.appendChild(headerActions);
   frag.appendChild(header);
+
+  if (state.isDemoMode) {
+    const demoBanner = document.createElement('div');
+    demoBanner.className = 'demo-synth-banner';
+    demoBanner.innerHTML = `
+      <div class="demo-synth-banner-copy">
+        <span class="demo-synth-banner-title">✦ Built-in Web Audio Synth Preview</span>
+        <span class="demo-synth-banner-sub">Press Play on any playlist or song to hear a live procedural chord synth generated locally — test shuffle, sorting, themes, Liked Songs staging, and taskbar controls with zero Spotify login.</span>
+      </div>
+    `;
+    frag.appendChild(demoBanner);
+  }
 
   const allMirrored = state.playlists.filter(isAutogeneratedMixPlaylist);
   const coreAndDailyMixes = allMirrored
     .filter(isCoreOrDailyMixPlaylist)
     .sort((a, b) => mixSortRank(a) - mixSortRank(b) || a.name.localeCompare(b.name));
-  const moodAndOtherMirrors = allMirrored
-    .filter((p) => !isCoreOrDailyMixPlaylist(p))
-    .sort((a, b) => mixSortRank(a) - mixSortRank(b) || a.name.localeCompare(b.name));
+  const moodAndOtherMirrors = getMoodAndOtherPlaylists();
 
   const mixIds = new Set(allMirrored.map((m) => m.id));
   const otherPlaylists = state.playlists.filter((p) => !mixIds.has(p.id));
+  const recentlyPlayed = getRecentlyPlayedPlaylists(RECENTLY_PLAYED_SHELF_LIMIT);
+
+  // Section 0: Recently Played
+  if (recentlyPlayed.length > 0) {
+    frag.appendChild(buildHomeShelfSection('Recently Played', recentlyPlayed, 'recent'));
+  }
 
   // Section 1: Made For You (Daylist, Discover Weekly, Release Radar, Daily Mixes)
-  if (coreAndDailyMixes.length === 0) {
+  if (coreAndDailyMixes.length === 0 && IS_TAURI) {
     const mixHead = document.createElement('div');
     mixHead.className = 'home-section-head';
     mixHead.innerHTML = `<h2>Made For You</h2>`;
@@ -1195,7 +1693,7 @@ function renderHomePage() {
     btn.addEventListener('click', handleRefreshMixesClick);
     empty.appendChild(btn);
     frag.appendChild(empty);
-  } else {
+  } else if (coreAndDailyMixes.length > 0) {
     frag.appendChild(buildHomeShelfSection('Made For You', coreAndDailyMixes, 'mix'));
   }
 
@@ -1208,7 +1706,13 @@ function renderHomePage() {
     addMoreBtn.disabled = state.isRefreshingMixes;
     addMoreBtn.addEventListener('click', openAddMixModal);
     frag.appendChild(
-      buildHomeShelfSection('Mood & Spotify Playlists', moodAndOtherMirrors, 'mood', addMoreBtn)
+      buildHomeShelfSection(
+        'Mood & Spotify Playlists',
+        moodAndOtherMirrors,
+        'mood',
+        state.isDemoMode ? null : addMoreBtn,
+        openMoodsPage
+      )
     );
   }
 
@@ -1220,16 +1724,30 @@ function renderHomePage() {
   els.homeContent.appendChild(frag);
 }
 
-function buildHomeShelfSection(title, items, kind, extraActionEl = null) {
+function buildHomeShelfSection(title, items, kind, extraActionEl = null, onTitleClick = null) {
   const section = document.createElement('section');
   section.className = 'home-section';
 
   const head = document.createElement('div');
   head.className = 'home-section-head';
 
-  const heading = document.createElement('h2');
-  heading.textContent = title;
-  head.appendChild(heading);
+  if (typeof onTitleClick === 'function') {
+    const linkBtn = document.createElement('button');
+    linkBtn.type = 'button';
+    linkBtn.className = 'home-section-link';
+    linkBtn.dataset.tooltip = `Browse all ${items.length} playlists`;
+    linkBtn.innerHTML = `
+      <span>${escapeHtml(title)}</span>
+      <span class="section-link-count">${items.length}</span>
+      <svg class="section-link-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+    `;
+    linkBtn.addEventListener('click', onTitleClick);
+    head.appendChild(linkBtn);
+  } else {
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    head.appendChild(heading);
+  }
 
   const controls = document.createElement('div');
   controls.className = 'shelf-controls';
@@ -1292,20 +1810,25 @@ function buildHomeShelfSection(title, items, kind, extraActionEl = null) {
 }
 
 function buildHomePlaylistCard(pl, kind = 'user') {
-  const isMirrored = kind === 'mix' || kind === 'mood';
+  const isMirrored = kind === 'mix' || kind === 'mood' || isAutogeneratedMixPlaylist(pl);
   const card = document.createElement('div');
   card.className = 'media-card mix-card';
   card.role = 'button';
   card.tabIndex = 0;
 
-  const displayName = isMirrored ? cleanMixTitle(pl.name) : pl.name;
+  const displayName = pl.isLiked ? 'Liked Songs' : isMirrored ? cleanMixTitle(pl.name) : pl.name;
 
   const artWrap = document.createElement('div');
   artWrap.className = 'mix-card-art-wrap';
 
   const art = document.createElement('div');
   art.className = 'media-card-art';
-  if (pl.image_url) {
+  if (pl.isLiked) {
+    const likedArt = document.createElement('div');
+    likedArt.className = 'liked-home-card-art';
+    likedArt.innerHTML = `<svg viewBox="0 0 24 24" width="54" height="54" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
+    art.appendChild(likedArt);
+  } else if (pl.image_url) {
     const img = document.createElement('img');
     img.src = pl.image_url;
     img.loading = 'lazy';
@@ -1345,14 +1868,26 @@ function buildHomePlaylistCard(pl, kind = 'user') {
 
   const subEl = document.createElement('div');
   subEl.className = 'media-card-sub';
-  subEl.textContent = `${pl.track_count} tracks`;
+  const lastPlayedMs = state.lastPlayedByPlaylist.get(pl.id);
+  if (kind === 'mood' && lastPlayedMs) {
+    const age = formatRelativeAge(Math.floor(lastPlayedMs / 1000));
+    subEl.textContent = `${pl.track_count} tracks • ${age || 'just now'}`;
+  } else if (pl.isLiked) {
+    subEl.textContent = pl.track_count > 0 ? `${pl.track_count} liked songs` : 'Liked Songs';
+  } else {
+    subEl.textContent = `${pl.track_count} tracks`;
+  }
 
   card.append(artWrap, titleEl, subEl);
-  card.addEventListener('click', () => selectPlaylist(pl.id, false));
+  const openCard = () => {
+    if (pl.isLiked) selectLikedSongs(false);
+    else selectPlaylist(pl.id, false);
+  };
+  card.addEventListener('click', openCard);
   card.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      selectPlaylist(pl.id, false);
+      openCard();
     }
   });
   return card;
@@ -1425,7 +1960,9 @@ async function quickPlayPlaylistFromHome(pl) {
   }
 
   try {
-    const tracks = await invoke('get_playlist_tracks', { playlistId: pl.id, forceRefresh: false });
+    const tracks = pl.isLiked
+      ? await invoke('get_liked_songs', { forceRefresh: false })
+      : await invoke('get_playlist_tracks', { playlistId: pl.id, forceRefresh: false });
     if (!tracks || tracks.length === 0) {
       showToast('No playable tracks found in this playlist.', 'error');
       return;
@@ -1449,6 +1986,8 @@ async function quickPlayPlaylistFromHome(pl) {
     }
     if (state.activeView === 'home') {
       renderHomePage();
+    } else if (state.activeView === 'moods') {
+      renderMoodsGridOnly();
     }
   } catch (err) {
     showToast(`Playback failed: ${err}`, 'error');
@@ -2002,16 +2541,29 @@ async function playTrackUris(uris, startIndex, seekToMs = 0) {
   state.queueOutOfSync = false;
   state.queueDirtyFromUri = null;
 
+  if (state.isDemoMode && demoSynth) {
+    await demoSynth.playQueue(uris, startIndex, seekToMs);
+    return;
+  }
+
   // If user is currently playing on a remote Spotify Connect device (e.g. phone),
-  // seamlessly play the chosen track/playlist on that device!
-  if (isControllingRemote()) {
+  // seamlessly play the chosen track/playlist on that device instead of hijacking audio to laptop!
+  let targetRemoteId = isControllingRemote() ? state.playback.remote_device_id : null;
+  if (!targetRemoteId && (!sdkPlayer.isActiveDevice || !state.playback.is_playing)) {
+    const remote = await syncRemotePlaybackState(true, { forceCheck: true });
+    if (remote?.device_id && remote.device_id !== sdkPlayer.deviceId) {
+      targetRemoteId = remote.device_id;
+    }
+  }
+
+  if (targetRemoteId) {
     await invoke('start_playback', {
-      deviceId: state.playback.remote_device_id,
+      deviceId: targetRemoteId,
       trackUris: uris,
       startIndex,
       seekToMs,
     });
-    window.setTimeout(() => syncRemotePlaybackState(true), 600);
+    window.setTimeout(() => syncRemotePlaybackState(true, { forceCheck: true }), 600);
     return;
   }
 
@@ -2026,6 +2578,25 @@ async function playTrackUris(uris, startIndex, seekToMs = 0) {
 }
 
 async function smartTogglePlay() {
+  if (state.isDemoMode && demoSynth) {
+    const toggled = await demoSynth.togglePlay();
+    if (!toggled) {
+      if (state.displayTracks.length > 0) {
+        await playFromDisplayIndex(0);
+      } else {
+        const firstPl = state.playlists[0];
+        if (firstPl) {
+          const tracks = await invoke('get_playlist_tracks', { playlistId: firstPl.id, forceRefresh: false });
+          if (tracks.length > 0) {
+            tracks.forEach(indexTrack);
+            setPlayingContext({ type: 'playlist', id: firstPl.id });
+            await demoSynth.playQueue(tracks.map((t) => t.uri), 0, 0);
+          }
+        }
+      }
+    }
+    return;
+  }
   if (sdkPlayer.isActiveDevice) {
     await sdkPlayer.togglePlay();
     return;
@@ -2063,6 +2634,10 @@ async function smartNextTrack() {
     await playAdjacentFromCurrentOrder(1);
     return;
   }
+  if (state.isDemoMode && demoSynth) {
+    await demoSynth.nextTrack();
+    return;
+  }
   if (sdkPlayer.isActiveDevice) {
     await sdkPlayer.nextTrack();
     return;
@@ -2085,6 +2660,10 @@ async function smartPrevTrack() {
     await playAdjacentFromCurrentOrder(-1);
     return;
   }
+  if (state.isDemoMode && demoSynth) {
+    await demoSynth.previousTrack();
+    return;
+  }
   if (sdkPlayer.isActiveDevice) {
     await sdkPlayer.previousTrack();
     return;
@@ -2103,6 +2682,10 @@ async function smartPrevTrack() {
 }
 
 async function smartSeek(pos) {
+  if (state.isDemoMode && demoSynth) {
+    await demoSynth.seek(pos);
+    return;
+  }
   if (sdkPlayer.isActiveDevice) {
     await sdkPlayer.seek(pos);
     return;
@@ -2119,6 +2702,10 @@ async function smartSeek(pos) {
 }
 
 async function smartSetVolume(percent) {
+  if (state.isDemoMode && demoSynth) {
+    await demoSynth.setVolume(percent);
+    return;
+  }
   if (isControllingRemote()) {
     await invoke('remote_player_command', {
       action: 'volume',
@@ -2132,6 +2719,9 @@ async function smartSetVolume(percent) {
 
 function setPlayingContext(ctx) {
   state.playingContext = ctx || null;
+  if (ctx?.type === 'playlist' && ctx.id) {
+    recordPlaylistPlayed(ctx.id);
+  }
   if (els.playerNow) {
     els.playerNow.classList.toggle('has-context', Boolean(state.playingContext || state.activePlaylistId));
   }
@@ -2265,17 +2855,21 @@ function handleRestoreOriginalOrder() {
 function updateViewVisibility() {
   const v = state.activeView;
   els.homeView.classList.toggle('hidden', v !== 'home');
+  if (els.moodsView) els.moodsView.classList.toggle('hidden', v !== 'moods');
   els.playlistView.classList.toggle('hidden', v !== 'playlist');
   els.searchView.classList.toggle('hidden', v !== 'search');
   els.artistView.classList.toggle('hidden', v !== 'artist');
   els.albumView.classList.toggle('hidden', v !== 'album');
-  els.navHome.classList.toggle('active', v === 'home');
+  els.navHome.classList.toggle('active', v === 'home' || v === 'moods');
   els.navSearch.classList.toggle('active', v === 'search');
   els.navLiked.classList.toggle('active', v === 'playlist' && state.activePlaylistId === 'liked');
 
   // Release DOM nodes & decoded cover bitmaps in hidden views to keep WebView2 RAM lean
   if (v !== 'home' && els.homeContent.childElementCount > 0) {
     els.homeContent.innerHTML = '';
+  }
+  if (v !== 'moods' && els.moodsContent && els.moodsContent.childElementCount > 0) {
+    els.moodsContent.innerHTML = '';
   }
   if (v !== 'playlist' && els.trackList.childElementCount > 0) {
     els.trackList.innerHTML = '';
@@ -2547,14 +3141,14 @@ function renderAlbumPage(detail) {
   els.albumContent.appendChild(frag);
 }
 
-function buildSimpleTrackRow(track, idx, uris) {
+function buildSimpleTrackRow(track, idx, uris, displayNum = idx + 1) {
   const isPlaying = state.playback.current_track_uri === track.uri;
   const row = document.createElement('div');
   row.className = `track-row${isPlaying ? ' is-playing' : ''}`;
 
   const num = document.createElement('span');
   num.className = 'col-num';
-  num.textContent = isPlaying && state.playback.is_playing ? '▶' : String(idx + 1);
+  num.textContent = isPlaying && state.playback.is_playing ? '▶' : String(displayNum);
 
   const titleCell = document.createElement('div');
   titleCell.className = 'track-title-cell';
@@ -2766,6 +3360,10 @@ function selectChecklistPreset(preset) {
 }
 
 async function openMixesModalAndCheck() {
+  if (state.isDemoMode) {
+    showToast('Spicetify Mixes sync is available when signed in with Spotify');
+    return;
+  }
   els.mixesModal.classList.remove('hidden');
 
   // Pre-select out-of-sync mixes (or Core & Daily if everything is fresh)
@@ -2820,6 +3418,10 @@ async function openMixesModalAndCheck() {
 }
 
 async function handleRefreshMixesClick() {
+  if (state.isDemoMode) {
+    showToast('Spicetify Mixes sync is available when signed in with Spotify');
+    return;
+  }
   if (state.isRefreshingMixes) return;
   try {
     const status = await invoke('check_mixes_bridge_status');
@@ -2961,6 +3563,10 @@ async function executeSingleMixSync(playlistId, meta) {
 }
 
 async function openAddMixModal() {
+  if (state.isDemoMode) {
+    showToast('Adding Spotify mood playlists is available when signed in with Spotify');
+    return;
+  }
   try {
     const status = await invoke('check_mixes_bridge_status');
     if (!status.spotify_exe_path || !status.extension_installed) {
@@ -2972,6 +3578,8 @@ async function openAddMixModal() {
     return;
   }
   els.inputCustomMixUrl.value = '';
+  state.discoveredMixFilter = '';
+  if (els.inputDiscoveredMixFilter) els.inputDiscoveredMixFilter.value = '';
   renderDiscoveredMixesList();
   els.addMixModal.classList.remove('hidden');
 }
@@ -2981,6 +3589,9 @@ function renderDiscoveredMixesList() {
   const existingNames = new Set(state.playlists.map((p) => p.name.trim().toLowerCase()));
 
   els.discoveredMixesList.innerHTML = '';
+  if (els.inputDiscoveredMixFilter) {
+    els.inputDiscoveredMixFilter.classList.toggle('hidden', !list || list.length === 0);
+  }
   if (!list || list.length === 0) {
     els.discoveredMixesList.innerHTML =
       '<p class="empty-hint">Click <strong>Scan Spotify</strong> to list your Mood mixes, Genre/Decade mixes, On Repeat, and saved Spotify playlists.</p>';
@@ -2989,9 +3600,22 @@ function renderDiscoveredMixesList() {
   }
 
   const catRank = { mood: 0, mix: 1, spotify: 2, daily: 3, core: 4 };
-  const sorted = list.slice().sort(
-    (a, b) => (catRank[a.category] ?? 9) - (catRank[b.category] ?? 9) || a.name.localeCompare(b.name)
-  );
+  const query = (state.discoveredMixFilter || '').trim().toLowerCase();
+  const sorted = list
+    .filter((item) => {
+      if (!query) return true;
+      const haystack = `${item.name || ''} ${item.mirror_name || ''} ${item.category || ''}`.toLowerCase();
+      return haystack.includes(query) || fuzzyScore(query, item.name || '') > 0;
+    })
+    .sort(
+      (a, b) => (catRank[a.category] ?? 9) - (catRank[b.category] ?? 9) || a.name.localeCompare(b.name)
+    );
+
+  if (sorted.length === 0) {
+    els.discoveredMixesList.innerHTML = `<p class="empty-hint">No discovered playlists match "${escapeHtml(state.discoveredMixFilter.trim())}".</p>`;
+    updateSelectedDiscoveredCount();
+    return;
+  }
 
   const frag = document.createDocumentFragment();
   for (const item of sorted) {
@@ -3079,9 +3703,12 @@ async function handleScanSpotifyMixes() {
     const found = await invoke('discover_spotify_mixes');
     state.discoveredMixes = found || [];
     state.selectedDiscoveredUris.clear();
+    state.discoveredMixFilter = '';
+    if (els.inputDiscoveredMixFilter) els.inputDiscoveredMixFilter.value = '';
     renderDiscoveredMixesList();
     if (state.discoveredMixes.length > 0) {
       showToast(`Found ${state.discoveredMixes.length} Spotify mood & mix playlists`);
+      els.inputDiscoveredMixFilter?.focus();
     } else {
       showToast('No additional mixes found — you can still paste any Spotify playlist link above');
     }
@@ -3154,24 +3781,109 @@ async function handleMirrorSelectedMixes() {
   }
 }
 
-async function runCatalogSearch(query, offset = 0) {
+async function runCatalogSearch(query, offset = 0, { isPaging = false } = {}) {
   const q = query.trim();
   if (!q) return;
+  const tracksSection = isPaging ? document.getElementById('search-tracks-section') : null;
+  const canUpdateInPlace = Boolean(isPaging && tracksSection && q === state.searchQuery && state.searchResults);
+
   state.searchQuery = q;
   state.searchOffset = offset;
-  els.searchResultsArea.innerHTML = '<p class="empty-hint">Searching Spotify...</p>';
+
+  if (canUpdateInPlace) {
+    // Keep Artists/Albums and current scroll position intact while fetching the next page of tracks
+    tracksSection.querySelectorAll('.search-pager button').forEach((btn) => {
+      btn.disabled = true;
+    });
+    tracksSection.classList.add('is-loading');
+  } else {
+    els.searchResultsArea.innerHTML = '<p class="empty-hint">Searching Spotify...</p>';
+  }
 
   try {
     const res = await invoke('search_spotify', { query: q, offset });
-    state.searchResults = res;
     for (const t of res.tracks) {
       indexTrack(t);
     }
-    renderCatalogSearchResults(res);
+
+    if (canUpdateInPlace) {
+      // Preserve existing Artists & Albums from page 1 and only swap the Tracks section in-place
+      state.searchResults = {
+        ...state.searchResults,
+        tracks: res.tracks,
+        offset: res.offset,
+      };
+      renderSearchTracksSection(tracksSection, state.searchResults);
+      tracksSection.classList.remove('is-loading');
+    } else {
+      state.searchResults = res;
+      renderCatalogSearchResults(res);
+      els.searchResultsArea.scrollTop = 0;
+    }
   } catch (err) {
-    els.searchResultsArea.innerHTML = `<p class="empty-hint">Search failed: ${escapeHtml(String(err))}</p>`;
+    if (canUpdateInPlace) {
+      tracksSection.classList.remove('is-loading');
+      tracksSection.querySelectorAll('.search-pager button').forEach((btn) => {
+        btn.disabled = false;
+      });
+    } else {
+      els.searchResultsArea.innerHTML = `<p class="empty-hint">Search failed: ${escapeHtml(String(err))}</p>`;
+    }
     showToast(`Search error: ${err}`, 'error');
   }
+}
+
+function renderSearchTracksSection(container, res) {
+  container.innerHTML = '';
+  const frag = document.createDocumentFragment();
+
+  const tracksHeading = document.createElement('h3');
+  tracksHeading.className = 'search-section-title';
+  tracksHeading.textContent =
+    res.tracks.length > 0
+      ? `Tracks (${res.offset + 1}–${res.offset + res.tracks.length})`
+      : 'Tracks';
+  frag.appendChild(tracksHeading);
+
+  if (res.tracks.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'empty-hint';
+    p.textContent = res.offset > 0 ? 'No more tracks on this page.' : 'No tracks found.';
+    frag.appendChild(p);
+  } else {
+    const uris = res.tracks.map((t) => t.uri);
+    res.tracks.forEach((track, idx) => {
+      frag.appendChild(buildSimpleTrackRow(track, idx, uris, res.offset + idx + 1));
+    });
+  }
+
+  const pager = document.createElement('div');
+  pager.className = 'search-pager';
+  if (res.offset > 0) {
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'btn btn-secondary btn-sm';
+    prevBtn.textContent = 'Previous 10';
+    prevBtn.addEventListener('click', () =>
+      runCatalogSearch(state.searchQuery, Math.max(0, res.offset - 10), { isPaging: true })
+    );
+    pager.appendChild(prevBtn);
+  }
+  if (res.tracks.length === 10) {
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'btn btn-secondary btn-sm';
+    nextBtn.textContent = 'Next 10';
+    nextBtn.addEventListener('click', () =>
+      runCatalogSearch(state.searchQuery, res.offset + 10, { isPaging: true })
+    );
+    pager.appendChild(nextBtn);
+  }
+  if (pager.children.length > 0) {
+    frag.appendChild(pager);
+  }
+
+  container.appendChild(frag);
 }
 
 function renderCatalogSearchResults(res) {
@@ -3200,42 +3912,10 @@ function renderCatalogSearchResults(res) {
     frag.appendChild(grid);
   }
 
-  const tracksHeading = document.createElement('h3');
-  tracksHeading.className = 'search-section-title';
-  tracksHeading.textContent = `Tracks (${res.offset + 1}–${res.offset + res.tracks.length})`;
-  frag.appendChild(tracksHeading);
-
-  if (res.tracks.length === 0) {
-    const p = document.createElement('p');
-    p.className = 'empty-hint';
-    p.textContent = 'No tracks found.';
-    frag.appendChild(p);
-  } else {
-    const uris = res.tracks.map((t) => t.uri);
-    res.tracks.forEach((track, idx) => {
-      frag.appendChild(buildSimpleTrackRow(track, idx, uris));
-    });
-  }
-
-  const pager = document.createElement('div');
-  pager.className = 'search-pager';
-  if (res.offset > 0) {
-    const prevBtn = document.createElement('button');
-    prevBtn.className = 'btn btn-secondary btn-sm';
-    prevBtn.textContent = 'Previous 10';
-    prevBtn.addEventListener('click', () => runCatalogSearch(state.searchQuery, Math.max(0, res.offset - 10)));
-    pager.appendChild(prevBtn);
-  }
-  if (res.tracks.length === 10) {
-    const nextBtn = document.createElement('button');
-    nextBtn.className = 'btn btn-secondary btn-sm';
-    nextBtn.textContent = 'Next 10';
-    nextBtn.addEventListener('click', () => runCatalogSearch(state.searchQuery, res.offset + 10));
-    pager.appendChild(nextBtn);
-  }
-  if (pager.children.length > 0) {
-    frag.appendChild(pager);
-  }
+  const tracksSection = document.createElement('div');
+  tracksSection.id = 'search-tracks-section';
+  renderSearchTracksSection(tracksSection, res);
+  frag.appendChild(tracksSection);
 
   els.searchResultsArea.appendChild(frag);
 }
@@ -3263,6 +3943,7 @@ function applyPlaybackState(pb) {
       : 'Eurydice';
     if (winTitle !== state.lastWindowTitle) {
       state.lastWindowTitle = winTitle;
+      document.title = winTitle;
       invoke('set_window_title', { title: winTitle }).catch(() => {});
     }
   }
@@ -3299,12 +3980,17 @@ function applyPlaybackState(pb) {
   if (prevUri !== state.playback.current_track_uri || prevPlaying !== state.playback.is_playing) {
     if (state.activeView === 'home') {
       renderHomePage();
+    } else if (state.activeView === 'moods') {
+      renderMoodsGridOnly();
     } else if (state.activeView === 'playlist') {
       renderTrackList();
     } else if (state.activeView === 'album' && state.activeAlbum) {
       renderAlbumPage(state.activeAlbum);
     } else if (state.activeView === 'artist' && state.activeArtist) {
       renderArtistPage(state.activeArtist);
+    } else if (state.activeView === 'search' && state.searchResults) {
+      const tracksSection = document.getElementById('search-tracks-section');
+      if (tracksSection) renderSearchTracksSection(tracksSection, state.searchResults);
     }
   }
 }
@@ -3366,6 +4052,10 @@ function bindEvents() {
     els.setupRedirectUri.textContent = `http://127.0.0.1:${port}/callback`;
   });
 
+  document.getElementById('btn-enter-demo')?.addEventListener('click', () => {
+    enterDemoMode().catch((err) => showToast(`Demo error: ${err}`, 'error'));
+  });
+
   document.getElementById('btn-open-spotify-dashboard')?.addEventListener('click', async () => {
     try {
       await invoke('open_external_url', { url: 'https://developer.spotify.com/dashboard' });
@@ -3409,6 +4099,7 @@ function bindEvents() {
   });
 
   els.navHome.addEventListener('click', openHomePage);
+  els.btnMoodsBack?.addEventListener('click', openHomePage);
 
   els.navSearch.addEventListener('click', () => {
     state.activeView = 'search';
@@ -3513,6 +4204,10 @@ function bindEvents() {
   });
   els.customMixForm.addEventListener('submit', handleMirrorCustomUrl);
   els.btnScanSpotifyMixes.addEventListener('click', handleScanSpotifyMixes);
+  els.inputDiscoveredMixFilter?.addEventListener('input', (e) => {
+    state.discoveredMixFilter = e.target.value;
+    renderDiscoveredMixesList();
+  });
   els.btnMirrorSelectedMixes.addEventListener('click', handleMirrorSelectedMixes);
 
   els.btnSyncDisclaimerNow.addEventListener('click', async () => {
@@ -3564,6 +4259,9 @@ function bindEvents() {
   els.btnRefreshTracks.addEventListener('click', async () => {
     if (state.activePlaylistId === 'liked') {
       await selectLikedSongs(true);
+    } else if ((state.isDemoMode || !IS_TAURI) && state.activePlaylistId) {
+      await selectPlaylist(state.activePlaylistId, true);
+      showToast(state.isDemoMode ? 'Demo playlist refreshed' : 'Playlist refreshed');
     } else if (state.activePlaylistId && isAutogeneratedMixPlaylist(state.activePlaylistMeta)) {
       await executeSingleMixSync(state.activePlaylistId, state.activePlaylistMeta);
     } else if (state.activePlaylistId) {
@@ -3674,6 +4372,10 @@ function bindEvents() {
   });
 
   els.btnConnectPill.addEventListener('click', async () => {
+    if (state.isDemoMode) {
+      showToast('Playing built-in Web Audio synth preview — click Sign in with Spotify to stream real tracks');
+      return;
+    }
     await sdkPlayer.activateElement();
     if (sdkPlayer.connected && sdkPlayer.deviceId) {
       try {
@@ -3696,6 +4398,10 @@ function bindEvents() {
   });
 
   els.btnLogout.addEventListener('click', async () => {
+    if (state.isDemoMode) {
+      exitDemoMode();
+      return;
+    }
     try {
       sdkPlayer.disconnect();
       await invoke('logout');
@@ -3712,11 +4418,13 @@ function bindEvents() {
 
   // Settings Modal
   els.btnOpenSettings.addEventListener('click', async () => {
-    const info = await invoke('get_bootstrap_state');
     if (els.modalTheme) els.modalTheme.value = state.theme;
-    els.modalClientId.value = info.client_id || '';
-    els.modalDeviceName.value = info.device_name || 'Eurydice';
-    els.modalRedirectPort.value = info.redirect_port || 43821;
+    if (!state.isDemoMode) {
+      const info = await invoke('get_bootstrap_state');
+      els.modalClientId.value = info?.client_id || '';
+      els.modalDeviceName.value = info?.device_name || (IS_TAURI ? 'Eurydice' : 'Eurydice Web');
+      els.modalRedirectPort.value = info?.redirect_port || 43821;
+    }
     els.settingsModal.classList.remove('hidden');
   });
 
@@ -3765,6 +4473,13 @@ function bindEvents() {
         e.preventDefault();
         els.inputTrackFilter.focus();
         els.inputTrackFilter.select();
+      } else if (state.activeView === 'moods' && !els.appShell.classList.contains('hidden')) {
+        const moodsInput = document.getElementById('input-moods-filter');
+        if (moodsInput) {
+          e.preventDefault();
+          moodsInput.focus();
+          moodsInput.select();
+        }
       }
       return;
     }
