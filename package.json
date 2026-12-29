@@ -1,9 +1,9 @@
 {
-  "name": "featherplay",
+  "name": "eurydice",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Lightweight native Windows Spotify client built with Tauri + Rust + librespot",
+  "description": "Lightweight native Windows Spotify client built with Tauri + Rust + Spotify Web Playback SDK",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

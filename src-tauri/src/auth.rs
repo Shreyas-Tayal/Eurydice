@@ -16,7 +16,7 @@ use url::Url;
 const SPOTIFY_AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const SPOTIFY_TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 
-/// Scopes needed for Featherplay:
+/// Scopes needed for Eurydice:
 /// - `streaming` enables official Spotify Web Playback SDK & Spotify Connect
 /// - `user-library-read` + `user-library-modify` enable pulling Liked Songs & pushing local like/unlike changes
 pub const SPOTIFY_SCOPES: &[&str] = &[
@@ -368,7 +368,7 @@ fn now_unix() -> u64 {
 fn success_html() -> String {
     r#"<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Featherplay — Signed In</title>
+<head><meta charset="utf-8"><title>Eurydice — Signed In</title>
 <style>
   body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0f0f12; color:#f4f4f6; font-family:system-ui,-apple-system,sans-serif; }
   .card { background:#181920; border:1px solid #2a2c38; border-radius:16px; padding:32px 40px; text-align:center; max-width:420px; }
@@ -378,8 +378,8 @@ fn success_html() -> String {
 </style></head>
 <body><div class="card">
   <div class="badge">Connected</div>
-  <h1>Signed in to Featherplay</h1>
-  <p>You can close this browser tab and return to Featherplay.</p>
+  <h1>Signed in to Eurydice</h1>
+  <p>You can close this browser tab and return to Eurydice.</p>
 </div></body></html>"#.to_string()
 }
 
@@ -391,7 +391,7 @@ fn error_html(msg: &str) -> String {
     format!(
         r#"<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Featherplay — Login Error</title>
+<head><meta charset="utf-8"><title>Eurydice — Login Error</title>
 <style>
   body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#0f0f12; color:#f4f4f6; font-family:system-ui,-apple-system,sans-serif; }}
   .card {{ background:#181920; border:1px solid #4a2328; border-radius:16px; padding:32px 40px; text-align:center; max-width:460px; }}

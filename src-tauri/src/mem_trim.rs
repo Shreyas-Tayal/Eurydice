@@ -1,7 +1,7 @@
 //! Lightweight Windows background memory trimmer (zero extra crate dependencies).
 //!
-//! When Featherplay is minimized / hidden in the background, calling
-//! `SetProcessWorkingSetSize(handle, -1, -1)` on `featherplay.exe` and its
+//! When Eurydice is minimized / hidden in the background, calling
+//! `SetProcessWorkingSetSize(handle, -1, -1)` on `eurydice.exe` and its
 //! `msedgewebview2.exe` child processes hands unused UI/bitmap/DLL pages back
 //! to Windows while keeping active audio streaming buffers untouched.
 
@@ -84,7 +84,7 @@ mod win32 {
         tree.into_iter().collect()
     }
 
-    /// Trims the Windows working set of `featherplay.exe` and all its WebView2 child processes.
+    /// Trims the Windows working set of `eurydice.exe` and all its WebView2 child processes.
     /// Returns the number of processes successfully trimmed.
     pub fn trim_process_tree() -> usize {
         let pids = collect_descendant_pids(std::process::id());
@@ -111,7 +111,7 @@ mod win32 {
     }
 }
 
-/// Trims unused working-set memory across Featherplay and its WebView2 child processes.
+/// Trims unused working-set memory across Eurydice and its WebView2 child processes.
 pub fn trim_background_memory() -> usize {
     #[cfg(windows)]
     {

@@ -11,5 +11,5 @@ fn main() {
         );
     }
 
-    featherplay_lib::run();
+    eurydice_lib::run();
 }

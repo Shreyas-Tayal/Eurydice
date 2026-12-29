@@ -1,4 +1,4 @@
-# Featherplay — Repo Hygiene & Security
+# Eurydice — Repo Hygiene & Security
 # NEVER commit credentials, OAuth tokens, or librespot auth caches!
 .env
 .env.*

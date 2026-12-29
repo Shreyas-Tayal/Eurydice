@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const DEFAULT_REDIRECT_PORT: u16 = 43821;
-pub const DEFAULT_DEVICE_NAME: &str = "Featherplay";
+pub const DEFAULT_DEVICE_NAME: &str = "Eurydice";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -62,11 +62,43 @@ impl AppPaths {
     pub fn init() -> Result<Self, String> {
         let base = dirs::data_local_dir()
             .ok_or_else(|| "Could not resolve %LOCALAPPDATA% directory".to_string())?;
-        let root = base.join("Featherplay");
+        let root = base.join("Eurydice");
         let cache_dir = root.join("cache");
 
         fs::create_dir_all(&root).map_err(|e| format!("Failed creating data dir: {e}"))?;
         fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed creating cache dir: {e}"))?;
+
+        // Seamless one-time migration from legacy %LOCALAPPDATA%\Featherplay
+        let legacy_root = base.join("Featherplay");
+        if legacy_root.exists() && !root.join("auth.json").exists() {
+            for fname in [
+                "auth.json",
+                "settings.json",
+                "mix_meta.json",
+                "mix_covers.json",
+                "mix_counts.json",
+            ] {
+                let src = legacy_root.join(fname);
+                let dst = root.join(fname);
+                if src.exists() && !dst.exists() {
+                    let _ = fs::copy(&src, &dst);
+                }
+            }
+            let legacy_cache = legacy_root.join("cache");
+            if let Ok(entries) = fs::read_dir(&legacy_cache) {
+                for entry in entries.flatten() {
+                    let src = entry.path();
+                    if src.is_file() {
+                        if let Some(name) = src.file_name() {
+                            let dst = cache_dir.join(name);
+                            if !dst.exists() {
+                                let _ = fs::copy(&src, &dst);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         Ok(Self {
             settings_file: root.join("settings.json"),
@@ -103,11 +135,19 @@ impl AppPaths {
             }
         }
 
-        if let Ok(env_name) = std::env::var("FEATHERPLAY_DEVICE_NAME") {
+        if let Ok(env_name) = std::env::var("EURYDICE_DEVICE_NAME")
+            .or_else(|_| std::env::var("FEATHERPLAY_DEVICE_NAME"))
+        {
             let trimmed = env_name.trim();
             if !trimmed.is_empty() {
                 settings.device_name = trimmed.to_string();
             }
+        }
+
+        // Automatically upgrade legacy default Spotify Connect device name
+        if settings.device_name.eq_ignore_ascii_case("Featherplay") {
+            settings.device_name = DEFAULT_DEVICE_NAME.to_string();
+            let _ = self.save_settings(&settings);
         }
 
         settings

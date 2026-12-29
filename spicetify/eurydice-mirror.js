@@ -1,28 +1,31 @@
-// Featherplay Companion Spicetify Extension — Algorithmic & Mood Mix Mirror (v13)
-// Installed to: %APPDATA%\spicetify\Extensions\featherplay-mirror.js
+// Eurydice Companion Spicetify Extension — Algorithmic & Mood Mix Mirror (v13.4)
+// Installed to: %APPDATA%\spicetify\Extensions\eurydice-mirror.js
 //
 // Zero public `api.spotify.com` calls (eliminates 429 rate limits completely):
 // - Uses 100% native Spotify Desktop `Platform.PlaylistAPI` & `Platform.RootlistAPI`
 // - Clean playlist names (no "(Mirror)" suffix) organized into two Spotify folders:
-//     - "Featherplay Mirrors" for Daylist, Discover Weekly, Release Radar & Daily Mix 1–6
-//     - "Featherplay Moods" for Mood, Genre & Editorial Spotify playlists
-// - Supports 4 modes controlled by Featherplay's temporary 127.0.0.1:43822 bridge:
+//     - "Eurydice Mirrors" for Daylist, Discover Weekly, Release Radar & Daily Mix 1–6
+//     - "Eurydice Moods" for Mood, Genre & Editorial Spotify playlists
+// - Supports 4 modes controlled by Eurydice's temporary 127.0.0.1:43822 bridge:
 //     - "core":     Refreshes Daylist, Discover Weekly & Daily Mix 1–6
 //     - "single":   Refreshes a single playlist by exact `target_uri` or `target` name
 //     - "batch":    Syncs a user-selected checklist (`target_uris` and/or `target_mixes`)
 //     - "discover": Scans Made For You, Spotify's Mood hub & saved Spotify playlists
 
-(function FeatherplayMirror() {
+(function EurydiceMirror() {
   const BRIDGE_URL = "http://127.0.0.1:43822";
   const LEGACY_SUFFIX = " (Mirror)";
-  const MIRROR_FOLDER_NAME = "Featherplay Mirrors";
-  const MOOD_FOLDER_NAME = "Featherplay Moods";
+  const MIRROR_FOLDER_NAME = "Eurydice Mirrors";
+  const MOOD_FOLDER_NAME = "Eurydice Moods";
+  const LEGACY_MIRROR_FOLDER_NAME = "Featherplay Mirrors";
+  const LEGACY_MOOD_FOLDER_NAME = "Featherplay Moods";
   const DAYLIST_URI = "spotify:playlist:37i9dQZF1EP6YuccBxUcC1";
   const MADE_FOR_YOU_SECTION = "/section/0JQ5DAt0tbjZptfcdMSKl3";
   const MOOD_GENRE_SECTION = "/genre/0JQ5DAqbMKFzHmL4tf05da";
   const PERSONALIZED_ID_REGEX = /37i9dQZF1E[A-Za-z0-9]{12}/g;
   const ANY_SPOTIFY_ID_REGEX = /37i9dQZF1[A-Za-z0-9]{13}/g;
-  const STORAGE_KEY = "featherplay_mix_sources_v1";
+  const STORAGE_KEY = "eurydice_mix_sources_v1";
+  const LEGACY_STORAGE_KEY = "featherplay_mix_sources_v1";
 
   const MOOD_NAME_REGEX =
     /\b(mood|moody|happy|chill|calm|sad|upbeat|romantic|energetic|focus|sleep|relax|feel good|peaceful|lofi|lo-fi|vibes|rain|night|morning|workout|party|cozy|melancholy|dark|dreamy|ambient)\b/i;
@@ -126,7 +129,7 @@
 
   function loadCachedMixSources() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -162,7 +165,7 @@
   function startObserver() {
     if (!origFetch || observerActive) return;
     observerActive = true;
-    window.fetch = async function featherplayFetchObserver(input, init) {
+    window.fetch = async function eurydiceFetchObserver(input, init) {
       const resp = await origFetch(input, init);
       if (!observerActive) return resp;
       try {
@@ -259,15 +262,20 @@
     return null;
   }
 
-  function isInFeatherplayFolder(pl) {
+  function isInEurydiceFolder(pl) {
     const fn = (pl?._parentFolderName || "").trim().toLowerCase();
-    return fn === MIRROR_FOLDER_NAME.toLowerCase() || fn === MOOD_FOLDER_NAME.toLowerCase();
+    return (
+      fn === MIRROR_FOLDER_NAME.toLowerCase() ||
+      fn === MOOD_FOLDER_NAME.toLowerCase() ||
+      fn === LEGACY_MIRROR_FOLDER_NAME.toLowerCase() ||
+      fn === LEGACY_MOOD_FOLDER_NAME.toLowerCase()
+    );
   }
 
   function isExistingMirrorPlaylist(pl) {
     if (!pl || isSpotifyOwnedPlaylist(pl)) return false;
     if (hasLegacySuffix(pl.name)) return true;
-    if (isInFeatherplayFolder(pl)) return true;
+    if (isInEurydiceFolder(pl)) return true;
     return isCoreOrDailyName(pl.name);
   }
 
@@ -278,7 +286,9 @@
       if (cache[group] !== undefined) return cache[group];
 
       const preferredName = group === "moods" ? MOOD_FOLDER_NAME : MIRROR_FOLDER_NAME;
+      const legacyName = group === "moods" ? LEGACY_MOOD_FOLDER_NAME : LEGACY_MIRROR_FOLDER_NAME;
       const otherName = group === "moods" ? MIRROR_FOLDER_NAME : MOOD_FOLDER_NAME;
+      const otherLegacyName = group === "moods" ? LEGACY_MIRROR_FOLDER_NAME : LEGACY_MOOD_FOLDER_NAME;
 
       // 1. Reuse existing named folder if present
       const named = findFolderRecursively(
@@ -290,10 +300,27 @@
         return named.uri;
       }
 
+      // 1b. Reuse (and rename if supported) legacy Featherplay folder to avoid duplicate folders
+      const legacy = findFolderRecursively(
+        rootlist,
+        (f) => (f.name || "").trim().toLowerCase() === legacyName.toLowerCase()
+      );
+      if (legacy?.uri) {
+        try {
+          if (Spicetify.Platform.RootlistAPI.renameFolder) {
+            await Spicetify.Platform.RootlistAPI.renameFolder(legacy.uri, preferredName);
+          }
+        } catch {
+          // Non-fatal: still reuse existing folder cleanly
+        }
+        cache[group] = legacy.uri;
+        return legacy.uri;
+      }
+
       // 2. Reuse a custom folder that already holds the same category of mirrors
       const existingCustom = findFolderRecursively(rootlist, (f) => {
         const fname = (f.name || "").trim().toLowerCase();
-        if (fname === otherName.toLowerCase()) return false;
+        if (fname === otherName.toLowerCase() || fname === otherLegacyName.toLowerCase()) return false;
         const items = Array.isArray(f.items) ? f.items : [];
         const mirrors = items.filter((it) => !isSpotifyOwnedPlaylist(it) && (hasLegacySuffix(it?.name) || isCoreOrDailyName(it?.name)));
         if (mirrors.length === 0) return false;
@@ -589,10 +616,13 @@
     countsOut,
     sourceUrisOut,
     mirrorIdsOut,
+    displayNamesOut,
     syncedKeysOut
   ) {
     const meta = await resolvePlaylistMetaNative(sourceUri);
-    const resolvedName = sourceName || meta?.name;
+    const isDaylist = sourceUri === DAYLIST_URI;
+    const liveName = (meta?.name || sourceName || "").trim();
+    const resolvedName = isDaylist ? "Daylist" : (sourceName || meta?.name);
     if (!resolvedName) {
       throw new Error(`Could not read playlist metadata for ${sourceUri}`);
     }
@@ -600,11 +630,16 @@
     const trackUris = await readSourceTrackUrisNative(sourceUri);
     if (trackUris.length === 0) return null;
 
-    const cleanName = canonicalCleanName(resolvedName);
+    const cleanName = isDaylist ? "Daylist" : canonicalCleanName(resolvedName);
     const key = cleanName.toLowerCase();
     countsOut[key] = trackUris.length;
     sourceUrisOut[key] = sourceUri;
     syncedKeysOut.push(key);
+
+    if (isDaylist && liveName && liveName.toLowerCase() !== "daylist") {
+      const goofy = liveName.replace(/^daylist\s*[•·:\-–—]?\s*/i, "").trim();
+      if (goofy) displayNamesOut[key] = goofy;
+    }
 
     if (meta?.imageUrl) {
       coversOut[key] = meta.imageUrl;
@@ -690,6 +725,7 @@
     const trackCounts = {};
     const sourceUris = {};
     const mirrorIds = {};
+    const displayNames = {};
     const syncedKeys = [];
     const discovered = [];
 
@@ -773,7 +809,7 @@
         return;
       }
 
-      // Organize into "Featherplay Mirrors" (Core/Daily) & "Featherplay Moods" (Mood/Other) + strip legacy "(Mirror)"
+      // Organize into "Eurydice Mirrors" (Core/Daily) & "Eurydice Moods" (Mood/Other) + strip legacy "(Mirror)"
       const getFolderForName = createFolderResolver(rootlist);
       await tidyExistingMirrors(allPlaylists, getFolderForName);
 
@@ -823,6 +859,7 @@
               trackCounts,
               sourceUris,
               mirrorIds,
+              displayNames,
               syncedKeys
             );
             if (result) {
@@ -850,6 +887,7 @@
           track_counts: trackCounts,
           source_uris: sourceUris,
           mirror_ids: mirrorIds,
+          display_names: displayNames,
           synced_keys: syncedKeys,
           debug: debugInfo,
         });
@@ -869,16 +907,19 @@
             trackCounts,
             sourceUris,
             mirrorIds,
+            displayNames,
             syncedKeys
           );
           if (result) {
             mirrored.push(result);
-            const meta = await resolvePlaylistMetaNative(trigger.target_uri);
-            if (meta?.name) {
-              const cn = canonicalCleanName(meta.name);
-              const cacheMap = new Map();
-              cacheMap.set(cn.toLowerCase(), { uri: trigger.target_uri, name: cn });
-              saveCachedMixSources(cacheMap);
+            if (trigger.target_uri !== DAYLIST_URI) {
+              const meta = await resolvePlaylistMetaNative(trigger.target_uri);
+              if (meta?.name) {
+                const cn = canonicalCleanName(meta.name);
+                const cacheMap = new Map();
+                cacheMap.set(cn.toLowerCase(), { uri: trigger.target_uri, name: cn });
+                saveCachedMixSources(cacheMap);
+              }
             }
           } else {
             errors.push("That playlist has no playable tracks.");
@@ -897,6 +938,7 @@
           track_counts: trackCounts,
           source_uris: sourceUris,
           mirror_ids: mirrorIds,
+          display_names: displayNames,
           synced_keys: syncedKeys,
           debug: debugInfo,
         });
@@ -943,6 +985,7 @@
             trackCounts,
             sourceUris,
             mirrorIds,
+            displayNames,
             syncedKeys
           );
           if (result) mirrored.push(result);
@@ -964,6 +1007,7 @@
         track_counts: trackCounts,
         source_uris: sourceUris,
         mirror_ids: mirrorIds,
+        display_names: displayNames,
         synced_keys: syncedKeys,
         debug: debugInfo,
       });

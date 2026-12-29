@@ -337,11 +337,48 @@ fn set_taskbar_playing(is_playing: bool, window: tauri::WebviewWindow) {
     taskbar_controls::set_taskbar_playing(window, is_playing);
 }
 
+#[tauri::command]
+fn set_window_title(title: String, window: tauri::WebviewWindow) {
+    let _ = window.set_title(&title);
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
+    let is_max = window.is_maximized().unwrap_or(false);
+    if is_max {
+        let _ = window.unmaximize();
+        false
+    } else {
+        let _ = window.maximize();
+        true
+    }
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_start_dragging(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let paths = AppPaths::init().expect("Failed initializing Featherplay local app directory");
+    let paths = AppPaths::init().expect("Failed initializing Eurydice local app directory");
     let settings = paths.load_settings();
     let auth = AuthManager::new(paths.clone());
     let api = SpotifyApi::new(auth.clone(), paths.clone());
@@ -370,7 +407,7 @@ pub fn run() {
                 let count = state.pending_likes_count.load(Ordering::Relaxed);
                 if count > 0 {
                     api.prevent_close();
-                    let _ = window.emit("featherplay-confirm-close", count);
+                    let _ = window.emit("eurydice-confirm-close", count);
                 }
             }
             tauri::WindowEvent::Focused(focused) => {
@@ -380,10 +417,10 @@ pub fn run() {
                 let prev_min = state.is_minimized.swap(minimized, Ordering::Relaxed);
 
                 if minimized != prev_min {
-                    let _ = window.emit("featherplay-minimized", minimized);
+                    let _ = window.emit("eurydice-minimized", minimized);
                 }
                 if *focused != prev_focused {
-                    let _ = window.emit("featherplay-focused", *focused);
+                    let _ = window.emit("eurydice-focused", *focused);
                 }
 
                 // When unfocused (even while maximized behind other apps!), trim working sets
@@ -407,10 +444,10 @@ pub fn run() {
                 let minimized = window.is_minimized().unwrap_or(false);
                 let prev = state.is_minimized.swap(minimized, Ordering::Relaxed);
                 if minimized != prev {
-                    let _ = window.emit("featherplay-minimized", minimized);
+                    let _ = window.emit("eurydice-minimized", minimized);
                     if minimized {
                         state.is_focused.store(false, Ordering::Relaxed);
-                        let _ = window.emit("featherplay-focused", false);
+                        let _ = window.emit("eurydice-focused", false);
                         let min_flag = state.is_minimized.clone();
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
@@ -443,6 +480,12 @@ pub fn run() {
             force_close_app,
             trim_background_memory,
             set_taskbar_playing,
+            set_window_title,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close,
+            window_start_dragging,
             search_spotify,
             get_artist_detail,
             get_album_detail,
@@ -458,5 +501,5 @@ pub fn run() {
             clear_cache,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Featherplay");
+        .expect("error while running Eurydice");
 }

@@ -1,7 +1,7 @@
 /**
  * Official Spotify Web Playback SDK wrapper for Windows Tauri (WebView2 + Widevine DRM).
  * - Uses your personal Spotify Developer App OAuth PKCE token (auto-refreshed via Rust backend)
- * - Registers Featherplay as a full Spotify Connect device (256 kbps AAC)
+ * - Registers Eurydice as a full Spotify Connect device (256 kbps AAC)
  * - Local Play/Pause/Next/Prev/Seek/Volume require ZERO Spotify Web API calls
  */
 
@@ -53,13 +53,13 @@ export class SpotifySdkPlayer {
     this.onBecameInactive = onBecameInactive;
     this.player = null;
     this.deviceId = null;
-    this.deviceName = 'Featherplay';
+    this.deviceName = 'Eurydice';
     this.connected = false;
     this.isActiveDevice = false;
     this.connectingPromise = null;
   }
 
-  async connect(deviceName = 'Featherplay', volumePercent = 80) {
+  async connect(deviceName = 'Eurydice', volumePercent = 80) {
     if (this.connected && this.deviceId && this.player) {
       return this.deviceId;
     }

@@ -1,5 +1,5 @@
 //! Native Windows Taskbar Thumbnail Toolbar controls (`ITaskbarList3`):
-//! Adds Previous / Play-Pause / Next buttons when hovering over the Featherplay
+//! Adds Previous / Play-Pause / Next buttons when hovering over the Eurydice
 //! taskbar icon, syncing the Play/Pause icon live with playback state.
 
 #[cfg(windows)]
@@ -416,7 +416,7 @@ mod win32 {
                 };
                 if let (Some(action), true) = (cmd, dw_ref_data != 0) {
                     let app = &*(dw_ref_data as *const AppHandle);
-                    let _ = app.emit("featherplay-taskbar-cmd", action);
+                    let _ = app.emit("eurydice-taskbar-cmd", action);
                     return 0;
                 }
             }

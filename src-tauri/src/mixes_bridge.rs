@@ -12,14 +12,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const BRIDGE_PORT: u16 = 43822;
-const EXTENSION_FILENAME: &str = "featherplay-mirror.js";
-// Embedded companion Spicetify extension (v13: Refresh Mixes includes Daily Mixes + clean names without (Mirror) + separate folders + checklist batch sync)
-const EXTENSION_SOURCE: &str = include_str!("../../spicetify/featherplay-mirror.js");
+const EXTENSION_FILENAME: &str = "eurydice-mirror.js";
+const LEGACY_EXTENSION_FILENAME: &str = "featherplay-mirror.js";
+// Embedded companion Spicetify extension (v13.4: Eurydice branding + pure goofy Daylist title)
+const EXTENSION_SOURCE: &str = include_str!("../../spicetify/eurydice-mirror.js");
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MixMeta {
     #[serde(default)]
     pub mirror_id: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub source_uri: Option<String>,
     pub cover_url: Option<String>,
     pub track_count: Option<u32>,
@@ -77,6 +80,8 @@ struct DonePayload {
     #[serde(default)]
     mirror_ids: HashMap<String, String>,
     #[serde(default)]
+    display_names: HashMap<String, String>,
+    #[serde(default)]
     synced_keys: Vec<String>,
     #[serde(default)]
     discovered: Vec<DiscoveredMix>,
@@ -100,8 +105,8 @@ pub fn check_status() -> MixesBridgeStatus {
     }
 }
 
-/// Copies the companion `featherplay-mirror.js` into `%APPDATA%\spicetify\Extensions`
-/// and registers it via `spicetify config extensions ...` + `spicetify apply`.
+/// Copies the companion `eurydice-mirror.js` into `%APPDATA%\spicetify\Extensions`,
+/// cleans up any legacy `featherplay-mirror.js`, and registers it via `spicetify apply -n`.
 pub fn install_extension() -> Result<String, String> {
     let ext_dir = find_spicetify_extensions_dir().ok_or_else(|| {
         "Spicetify Extensions directory (%APPDATA%\\spicetify\\Extensions) not found. Install Spicetify first from spicetify.app.".to_string()
@@ -109,6 +114,15 @@ pub fn install_extension() -> Result<String, String> {
 
     fs::create_dir_all(&ext_dir)
         .map_err(|e| format!("Failed creating Spicetify Extensions dir: {e}"))?;
+
+    // Clean up legacy featherplay-mirror.js if present so Spicetify doesn't run duplicates
+    let legacy_dest = ext_dir.join(LEGACY_EXTENSION_FILENAME);
+    if legacy_dest.exists() {
+        let _ = fs::remove_file(&legacy_dest);
+        let _ = Command::new("spicetify")
+            .args(["config", "extensions", &format!("{LEGACY_EXTENSION_FILENAME}-")])
+            .output();
+    }
 
     let dest = ext_dir.join(EXTENSION_FILENAME);
     fs::write(&dest, EXTENSION_SOURCE)
@@ -272,7 +286,7 @@ async fn run_bridge_session(
     // Check BEFORE updating extension whether the user already had Spotify open
     let was_already_running = is_spotify_running();
 
-    // Auto-sync the installed Spicetify extension whenever Featherplay's bundled version is updated
+    // Auto-sync the installed Spicetify extension whenever Eurydice's bundled version is updated
     if let Some(ext_dir) = find_spicetify_extensions_dir() {
         let dest = ext_dir.join(EXTENSION_FILENAME);
         let needs_update = fs::read_to_string(&dest)
@@ -344,15 +358,15 @@ async fn run_bridge_session(
 }
 
 fn mix_meta_path() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("Featherplay").join("mix_meta.json"))
+    Some(dirs::data_local_dir()?.join("Eurydice").join("mix_meta.json"))
 }
 
 fn mix_covers_path() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("Featherplay").join("mix_covers.json"))
+    Some(dirs::data_local_dir()?.join("Eurydice").join("mix_covers.json"))
 }
 
 fn mix_counts_path() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("Featherplay").join("mix_counts.json"))
+    Some(dirs::data_local_dir()?.join("Eurydice").join("mix_counts.json"))
 }
 
 fn normalize_image_url_rust(raw: &str) -> Option<String> {
@@ -385,6 +399,21 @@ pub fn strip_mirror_suffix(name: &str) -> String {
     }
 }
 
+pub fn strip_daylist_prefix(name: &str) -> String {
+    let trimmed = name.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("daylist") && trimmed.len() > "daylist".len() {
+        let rest = &trimmed["daylist".len()..];
+        let stripped = rest.trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '•' | '·' | ':' | '-' | '–' | '—')
+        });
+        if !stripped.is_empty() {
+            return stripped.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
 pub fn load_mix_meta() -> HashMap<String, MixMeta> {
     let raw_map: HashMap<String, MixMeta> = mix_meta_path()
         .and_then(|p| fs::read_to_string(p).ok())
@@ -398,6 +427,12 @@ pub fn load_mix_meta() -> HashMap<String, MixMeta> {
         let entry = map.entry(key).or_default();
         if v.mirror_id.is_some() {
             entry.mirror_id = v.mirror_id;
+        }
+        if let Some(ref dname) = v.display_name {
+            let cleaned = strip_daylist_prefix(dname);
+            if !cleaned.is_empty() {
+                entry.display_name = Some(cleaned);
+            }
         }
         if v.source_uri.is_some() {
             entry.source_uri = v.source_uri;
@@ -485,9 +520,29 @@ fn save_mix_meta_from_payload(payload: &DonePayload) {
             changed = true;
         }
     }
+    for (k, v) in &payload.display_names {
+        let name = v.trim();
+        if !name.is_empty() {
+            let entry = merged.entry(normalize_mix_key(k)).or_default();
+            entry.display_name = Some(name.to_string());
+            changed = true;
+        }
+    }
     for k in &payload.synced_keys {
         let entry = merged.entry(normalize_mix_key(k)).or_default();
         entry.last_synced_at = Some(now_epoch);
+        changed = true;
+    }
+
+    // Clean up any stray non-"daylist" entry that pointed to the universal Daylist URI
+    let before_len = merged.len();
+    merged.retain(|k, v| {
+        if k != "daylist" && v.source_uri.as_deref() == Some("spotify:playlist:37i9dQZF1EP6YuccBxUcC1") {
+            return false;
+        }
+        true
+    });
+    if merged.len() != before_len {
         changed = true;
     }
 

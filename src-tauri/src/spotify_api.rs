@@ -318,7 +318,7 @@ impl SpotifyApi {
     }
 
     /// Starts playback of an explicit ordered/shuffled list of track URIs on the target device
-    /// (either Featherplay's Web Playback SDK device OR a remote Spotify Connect device like your phone).
+    /// (either Eurydice's Web Playback SDK device OR a remote Spotify Connect device like your phone).
     pub async fn start_playback(
         &self,
         client_id: &str,
@@ -460,7 +460,7 @@ impl SpotifyApi {
             .await
     }
 
-    /// Transfers active Spotify Connect playback to this Featherplay device.
+    /// Transfers active Spotify Connect playback to this Eurydice device.
     pub async fn transfer_playback(
         &self,
         client_id: &str,
@@ -537,6 +537,9 @@ impl SpotifyApi {
                 pl.is_mirrored_mix = true;
                 pl.source_uri = meta.source_uri.clone();
                 pl.last_synced_at = meta.last_synced_at;
+                if let Some(ref display) = meta.display_name {
+                    pl.name = display.clone();
+                }
                 if let Some(ref cover) = meta.cover_url {
                     pl.image_url = Some(cover.clone());
                     pl.thumb_url = Some(cover.clone());
@@ -550,7 +553,7 @@ impl SpotifyApi {
                 pl.is_mirrored_mix = true;
             }
 
-            // Never display "(Mirror)" in playlist titles inside Featherplay
+            // Never display "(Mirror)" in playlist titles inside Eurydice
             if pl.is_mirrored_mix {
                 pl.name = crate::mixes_bridge::strip_mirror_suffix(&pl.name);
             }

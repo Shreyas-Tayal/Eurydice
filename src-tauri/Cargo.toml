@@ -1,13 +1,13 @@
 [package]
-name = "featherplay"
+name = "eurydice"
 version = "0.1.0"
 description = "Lightweight native Windows desktop Spotify client"
-authors = ["Featherplay"]
+authors = ["Eurydice"]
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "featherplay_lib"
+name = "eurydice_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
