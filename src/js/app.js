@@ -52,8 +52,11 @@ const state = {
   trackIndexByUri: new Map(),
   playback: {
     connected: false,
+    is_active_local: false,
     device_id: null,
     device_name: 'Featherplay',
+    remote_device_id: null,
+    remote_device_name: null,
     is_playing: false,
     current_track_uri: null,
     current_track_meta: null,
@@ -502,14 +505,99 @@ function handleVisibilityChange() {
   if (isWindowHidden()) {
     // Minimized / fully hidden: pause UI ticker & unmount DOM immediately
     stopProgressTicker();
+    stopRemotePlaybackPoll();
     window.clearTimeout(hibernateTimer);
     enterBackgroundHibernate();
   } else if (!state.isFocused) {
     // Unfocused (e.g. maximized behind Chrome / VS Code): pause UI ticker & skip DOM updates
     // while keeping visual DOM intact for Alt+Tab; Rust trims Win32 working sets after 5s!
     stopProgressTicker();
+    stopRemotePlaybackPoll();
   } else {
     exitBackgroundHibernate();
+    if (!sdkPlayer.isActiveDevice) {
+      syncRemotePlaybackState(true);
+    }
+  }
+}
+
+let remotePollTimer = null;
+
+function isControllingRemote() {
+  return Boolean(!sdkPlayer.isActiveDevice && state.playback.remote_device_id);
+}
+
+function stopRemotePlaybackPoll() {
+  if (remotePollTimer !== null) {
+    window.clearInterval(remotePollTimer);
+    remotePollTimer = null;
+  }
+}
+
+function ensureRemotePlaybackPoll() {
+  if (remotePollTimer !== null) return;
+  remotePollTimer = window.setInterval(() => {
+    if (isWindowBackgrounded() || sdkPlayer.isActiveDevice) {
+      stopRemotePlaybackPoll();
+      return;
+    }
+    syncRemotePlaybackState(true);
+  }, 5000);
+}
+
+async function syncRemotePlaybackState(silent = true) {
+  if (sdkPlayer.isActiveDevice) {
+    stopRemotePlaybackPoll();
+    return null;
+  }
+  try {
+    const remote = await invoke('get_remote_playback_state');
+    if (sdkPlayer.isActiveDevice) return null;
+    if (!remote) {
+      applyPlaybackState({
+        is_active_local: false,
+        remote_device_id: null,
+        remote_device_name: null,
+        is_playing: false,
+        status_message: sdkPlayer.connected
+          ? `${state.playback.device_name} • 256 kbps AAC`
+          : 'Disconnected',
+      });
+      stopRemotePlaybackPoll();
+      return null;
+    }
+
+    // If the remote device reported by Spotify is actually Featherplay itself, let the SDK handle it
+    if (sdkPlayer.deviceId && remote.device_id === sdkPlayer.deviceId) {
+      stopRemotePlaybackPoll();
+      return null;
+    }
+
+    const deviceLabel = remote.device_name || 'Another Device';
+    applyPlaybackState({
+      connected: true,
+      is_active_local: false,
+      remote_device_id: remote.device_id || null,
+      remote_device_name: deviceLabel,
+      is_playing: remote.is_playing,
+      position_ms: remote.progress_ms || 0,
+      duration_ms: remote.track?.duration_ms || state.playback.duration_ms || 0,
+      current_track_uri: remote.track?.uri || state.playback.current_track_uri,
+      current_track_meta: remote.track || state.playback.current_track_meta,
+      volume_percent:
+        remote.volume_percent !== null && remote.volume_percent !== undefined
+          ? remote.volume_percent
+          : state.playback.volume_percent,
+      status_message: `Playing on ${deviceLabel}`,
+    });
+
+    if (!isWindowBackgrounded()) {
+      ensureRemotePlaybackPoll();
+    }
+    return remote;
+  } catch (err) {
+    if (!silent) showToast(`${err}`, 'error');
+    return null;
   }
 }
 
@@ -517,6 +605,10 @@ const sdkPlayer = new SpotifySdkPlayer({
   getAccessToken: () => invoke('get_access_token'),
   onStateChange: (partial) => applyPlaybackState(partial),
   onError: (msg) => showToast(msg, 'error'),
+  onBecameInactive: () => {
+    // Playback moved to another device (e.g. phone) — pull remote state so Featherplay controls it seamlessly!
+    syncRemotePlaybackState(true);
+  },
 });
 
 const els = {
@@ -694,7 +786,9 @@ async function bootstrap() {
     if (info.is_authenticated) {
       showAppShell(info.user);
       // Connect official Web Playback SDK + load library in parallel for fast startup
-      connectSdkPlayer(false);
+      connectSdkPlayer(false).then(() => {
+        if (!sdkPlayer.isActiveDevice) syncRemotePlaybackState(true);
+      });
       await loadLibrary(false);
     } else {
       showAuthScreen();
@@ -1671,6 +1765,20 @@ async function ensureDeviceId() {
 async function playTrackUris(uris, startIndex, seekToMs = 0) {
   state.queueOutOfSync = false;
   state.queueDirtyFromUri = null;
+
+  // If user is currently playing on a remote Spotify Connect device (e.g. phone),
+  // seamlessly play the chosen track/playlist on that device!
+  if (isControllingRemote()) {
+    await invoke('start_playback', {
+      deviceId: state.playback.remote_device_id,
+      trackUris: uris,
+      startIndex,
+      seekToMs,
+    });
+    window.setTimeout(() => syncRemotePlaybackState(true), 600);
+    return;
+  }
+
   await sdkPlayer.activateElement();
   const deviceId = await ensureDeviceId();
   await invoke('start_playback', {
@@ -1679,6 +1787,111 @@ async function playTrackUris(uris, startIndex, seekToMs = 0) {
     startIndex,
     seekToMs,
   });
+}
+
+async function smartTogglePlay() {
+  if (sdkPlayer.isActiveDevice) {
+    await sdkPlayer.togglePlay();
+    return;
+  }
+
+  // Check if another Spotify Connect device (like your phone) is active
+  const remote = isControllingRemote()
+    ? { device_id: state.playback.remote_device_id, is_playing: state.playback.is_playing }
+    : await syncRemotePlaybackState(true);
+
+  if (remote?.device_id) {
+    const nextAction = remote.is_playing ? 'pause' : 'play';
+    await invoke('remote_player_command', {
+      action: nextAction,
+      deviceId: remote.device_id,
+    });
+    applyPlaybackState({ is_playing: nextAction === 'play' });
+    window.setTimeout(() => syncRemotePlaybackState(true), 500);
+    return;
+  }
+
+  // No remote device active — automatically transfer & start playback on Featherplay
+  if (state.displayTracks.length > 0) {
+    await playFromDisplayIndex(0);
+  } else if (sdkPlayer.connected && sdkPlayer.deviceId) {
+    await sdkPlayer.activateElement();
+    await invoke('transfer_playback', { deviceId: sdkPlayer.deviceId, play: true });
+  } else {
+    await connectSdkPlayer(true);
+  }
+}
+
+async function smartNextTrack() {
+  if (state.queueOutOfSync) {
+    await playAdjacentFromCurrentOrder(1);
+    return;
+  }
+  if (sdkPlayer.isActiveDevice) {
+    await sdkPlayer.nextTrack();
+    return;
+  }
+  const remote = isControllingRemote()
+    ? { device_id: state.playback.remote_device_id }
+    : await syncRemotePlaybackState(true);
+  if (remote?.device_id) {
+    await invoke('remote_player_command', { action: 'next', deviceId: remote.device_id });
+    window.setTimeout(() => syncRemotePlaybackState(true), 600);
+    return;
+  }
+  if (state.displayTracks.length > 0) {
+    await playAdjacentFromCurrentOrder(1);
+  }
+}
+
+async function smartPrevTrack() {
+  if (state.queueOutOfSync && (state.playback.position_ms || 0) <= 3000) {
+    await playAdjacentFromCurrentOrder(-1);
+    return;
+  }
+  if (sdkPlayer.isActiveDevice) {
+    await sdkPlayer.previousTrack();
+    return;
+  }
+  const remote = isControllingRemote()
+    ? { device_id: state.playback.remote_device_id }
+    : await syncRemotePlaybackState(true);
+  if (remote?.device_id) {
+    await invoke('remote_player_command', { action: 'previous', deviceId: remote.device_id });
+    window.setTimeout(() => syncRemotePlaybackState(true), 600);
+    return;
+  }
+  if (state.displayTracks.length > 0) {
+    await playAdjacentFromCurrentOrder(-1);
+  }
+}
+
+async function smartSeek(pos) {
+  if (sdkPlayer.isActiveDevice) {
+    await sdkPlayer.seek(pos);
+    return;
+  }
+  if (isControllingRemote()) {
+    await invoke('remote_player_command', {
+      action: 'seek',
+      value: Math.max(0, Math.floor(pos)),
+      deviceId: state.playback.remote_device_id,
+    });
+    return;
+  }
+  await sdkPlayer.seek(pos);
+}
+
+async function smartSetVolume(percent) {
+  if (isControllingRemote()) {
+    await invoke('remote_player_command', {
+      action: 'volume',
+      value: Math.max(0, Math.min(100, Math.round(percent))),
+      deviceId: state.playback.remote_device_id,
+    });
+    return;
+  }
+  await sdkPlayer.setVolume(percent);
 }
 
 async function playFromDisplayIndex(index) {
@@ -1703,7 +1916,7 @@ async function playFromDisplayIndex(index) {
 async function handleTrackRowClick(track, displayIndex) {
   if (state.playback.current_track_uri && state.playback.current_track_uri === track.uri) {
     try {
-      await sdkPlayer.togglePlay();
+      await smartTogglePlay();
     } catch (err) {
       showToast(`${err}`, 'error');
     }
@@ -1716,7 +1929,7 @@ async function handlePlaylistPlayButton() {
   if (!state.displayTracks.length) return;
   if (isViewingActivePlaylist()) {
     try {
-      await sdkPlayer.togglePlay();
+      await smartTogglePlay();
     } catch (err) {
       showToast(`${err}`, 'error');
     }
@@ -2038,7 +2251,7 @@ function renderAlbumPage(detail) {
   playBtn.addEventListener('click', async () => {
     try {
       if (isAlbumActive) {
-        await sdkPlayer.togglePlay();
+        await smartTogglePlay();
       } else if (uris.length > 0) {
         await playTrackUris(uris, 0, 0);
       }
@@ -2118,7 +2331,7 @@ function buildSimpleTrackRow(track, idx, uris) {
   row.addEventListener('click', async () => {
     try {
       if (state.playback.current_track_uri === track.uri) {
-        await sdkPlayer.togglePlay();
+        await smartTogglePlay();
       } else {
         await playTrackUris(uris, idx, 0);
       }
@@ -3081,11 +3294,7 @@ function bindEvents() {
 
   els.btnPlayPause.addEventListener('click', async () => {
     try {
-      if (!state.playback.current_track_uri && state.displayTracks.length > 0) {
-        await playFromDisplayIndex(0);
-      } else {
-        await sdkPlayer.togglePlay();
-      }
+      await smartTogglePlay();
     } catch (err) {
       showToast(`${err}`, 'error');
     }
@@ -3093,11 +3302,7 @@ function bindEvents() {
 
   els.btnNext.addEventListener('click', async () => {
     try {
-      if (state.queueOutOfSync) {
-        await playAdjacentFromCurrentOrder(1);
-      } else {
-        await sdkPlayer.nextTrack();
-      }
+      await smartNextTrack();
     } catch (err) {
       showToast(`${err}`, 'error');
     }
@@ -3105,11 +3310,7 @@ function bindEvents() {
 
   els.btnPrev.addEventListener('click', async () => {
     try {
-      if (state.queueOutOfSync && (state.playback.position_ms || 0) <= 3000) {
-        await playAdjacentFromCurrentOrder(-1);
-      } else {
-        await sdkPlayer.previousTrack();
-      }
+      await smartPrevTrack();
     } catch (err) {
       showToast(`${err}`, 'error');
     }
@@ -3123,7 +3324,7 @@ function bindEvents() {
     const pos = Number(els.seekSlider.value);
     state.isSeeking = false;
     try {
-      await sdkPlayer.seek(pos);
+      await smartSeek(pos);
       state.playback.position_ms = pos;
       renderProgress();
     } catch (err) {
@@ -3135,7 +3336,7 @@ function bindEvents() {
     const percent = Number(e.target.value);
     state.playback.volume_percent = percent;
     try {
-      await sdkPlayer.setVolume(percent);
+      await smartSetVolume(percent);
     } catch {
       // Ignore transient drag errors
     }
@@ -3149,8 +3350,16 @@ function bindEvents() {
     await sdkPlayer.activateElement();
     if (sdkPlayer.connected && sdkPlayer.deviceId) {
       try {
-        await invoke('transfer_playback', { deviceId: sdkPlayer.deviceId, play: false });
-        showToast(`Transferred active device to ${state.playback.device_name}`);
+        const shouldResume = Boolean(state.playback.is_playing);
+        await invoke('transfer_playback', { deviceId: sdkPlayer.deviceId, play: shouldResume });
+        stopRemotePlaybackPoll();
+        applyPlaybackState({
+          is_active_local: true,
+          remote_device_id: null,
+          remote_device_name: null,
+          status_message: `${state.playback.device_name} • 256 kbps AAC`,
+        });
+        showToast(`Switched audio to ${state.playback.device_name}`);
       } catch (err) {
         showToast(`Transfer warning: ${err}`, 'error');
       }

@@ -46,14 +46,16 @@ function loadSpotifySdk() {
 }
 
 export class SpotifySdkPlayer {
-  constructor({ getAccessToken, onStateChange, onError }) {
+  constructor({ getAccessToken, onStateChange, onError, onBecameInactive }) {
     this.getAccessToken = getAccessToken;
     this.onStateChange = onStateChange;
     this.onError = onError;
+    this.onBecameInactive = onBecameInactive;
     this.player = null;
     this.deviceId = null;
     this.deviceName = 'Featherplay';
     this.connected = false;
+    this.isActiveDevice = false;
     this.connectingPromise = null;
   }
 
@@ -142,19 +144,32 @@ export class SpotifySdkPlayer {
           });
 
           player.addListener('playback_error', ({ message }) => {
+            // Suppress harmless SDK error when playback is active on another Spotify Connect device (e.g. phone)
+            if (typeof message === 'string' && message.toLowerCase().includes('no list was loaded')) {
+              this.isActiveDevice = false;
+              this.onBecameInactive?.();
+              return;
+            }
             this.onError?.(`Playback error: ${message}`);
           });
 
           player.addListener('player_state_changed', (sdkState) => {
             if (!sdkState) {
+              this.isActiveDevice = false;
               this.onStateChange({
+                is_active_local: false,
                 is_playing: false,
               });
+              this.onBecameInactive?.();
               return;
             }
+            this.isActiveDevice = true;
             const cur = sdkState.track_window?.current_track;
             this.onStateChange({
               connected: true,
+              is_active_local: true,
+              remote_device_id: null,
+              remote_device_name: null,
               is_playing: !sdkState.paused,
               position_ms: sdkState.position ?? 0,
               duration_ms: sdkState.duration ?? cur?.duration_ms ?? 0,
@@ -247,5 +262,6 @@ export class SpotifySdkPlayer {
     }
     this.deviceId = null;
     this.connected = false;
+    this.isActiveDevice = false;
   }
 }

@@ -100,6 +100,17 @@ pub struct SearchResults {
     pub limit: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemotePlaybackState {
+    pub is_playing: bool,
+    pub progress_ms: u64,
+    pub device_id: Option<String>,
+    pub device_name: String,
+    pub device_type: String,
+    pub volume_percent: Option<u8>,
+    pub track: Option<TrackItem>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SpotifyApi {
     http: reqwest::Client,
@@ -306,11 +317,12 @@ impl SpotifyApi {
         self.get_liked_songs(client_id, true).await
     }
 
-    /// Starts playback of an explicit ordered/shuffled list of track URIs on the Web Playback SDK device.
+    /// Starts playback of an explicit ordered/shuffled list of track URIs on the target device
+    /// (either Featherplay's Web Playback SDK device OR a remote Spotify Connect device like your phone).
     pub async fn start_playback(
         &self,
         client_id: &str,
-        device_id: &str,
+        device_id: Option<&str>,
         track_uris: Vec<String>,
         start_index: usize,
         position_ms: u32,
@@ -332,7 +344,9 @@ impl SpotifyApi {
 
         let mut url = url::Url::parse(&format!("{API_BASE}/me/player/play"))
             .map_err(|e| format!("Invalid play URL: {e}"))?;
-        url.query_pairs_mut().append_pair("device_id", device_id);
+        if let Some(dev) = device_id.filter(|d| !d.trim().is_empty()) {
+            url.query_pairs_mut().append_pair("device_id", dev);
+        }
 
         let payload = serde_json::json!({
             "uris": windowed,
@@ -341,6 +355,109 @@ impl SpotifyApi {
         });
 
         self.put_json(url.as_str(), &payload, client_id).await
+    }
+
+    /// Reads the current Spotify Connect playback state (used when audio is playing on another device like your phone).
+    pub async fn get_remote_playback_state(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<RemotePlaybackState>, String> {
+        let mut refreshed_once = false;
+        let mut retries_429 = 0u8;
+
+        loop {
+            let token = self.auth.get_valid_access_token(client_id).await?;
+            let resp = self
+                .http
+                .get(format!("{API_BASE}/me/player"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Network error calling Spotify API: {e}"))?;
+
+            match resp.status() {
+                StatusCode::NO_CONTENT => return Ok(None),
+                StatusCode::OK => {
+                    let raw = resp
+                        .json::<RawPlaybackState>()
+                        .await
+                        .map_err(|e| format!("Failed decoding playback state: {e}"))?;
+                    let device = raw.device;
+                    let track = raw.item.and_then(|t| t.into_track_item(None));
+                    return Ok(Some(RemotePlaybackState {
+                        is_playing: raw.is_playing.unwrap_or(false),
+                        progress_ms: raw.progress_ms.unwrap_or(0),
+                        device_id: device.as_ref().and_then(|d| d.id.clone()),
+                        device_name: device
+                            .as_ref()
+                            .and_then(|d| d.name.clone())
+                            .unwrap_or_else(|| "Another Device".to_string()),
+                        device_type: device
+                            .as_ref()
+                            .and_then(|d| d.device_type.clone())
+                            .unwrap_or_else(|| "Device".to_string()),
+                        volume_percent: device.and_then(|d| d.volume_percent),
+                        track,
+                    }));
+                }
+                StatusCode::UNAUTHORIZED if !refreshed_once => {
+                    refreshed_once = true;
+                    self.auth.refresh_access_token(client_id).await?;
+                    continue;
+                }
+                StatusCode::TOO_MANY_REQUESTS if retries_429 < 2 => {
+                    retries_429 += 1;
+                    let wait_secs = parse_retry_after(resp.headers()).unwrap_or(3).min(15);
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    continue;
+                }
+                status => {
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("Spotify player state error {status}: {body}"));
+                }
+            }
+        }
+    }
+
+    /// Sends a Spotify Connect remote playback command (`play`, `pause`, `next`, `previous`, `seek`, `volume`)
+    /// to the active device (or a specific `device_id`).
+    pub async fn remote_player_command(
+        &self,
+        client_id: &str,
+        action: &str,
+        value: Option<u64>,
+        device_id: Option<&str>,
+    ) -> Result<(), String> {
+        let (method, path, extra_param): (reqwest::Method, &str, Option<(&str, String)>) =
+            match action {
+                "play" => (reqwest::Method::PUT, "me/player/play", None),
+                "pause" => (reqwest::Method::PUT, "me/player/pause", None),
+                "next" => (reqwest::Method::POST, "me/player/next", None),
+                "previous" => (reqwest::Method::POST, "me/player/previous", None),
+                "seek" => (
+                    reqwest::Method::PUT,
+                    "me/player/seek",
+                    Some(("position_ms", value.unwrap_or(0).to_string())),
+                ),
+                "volume" => (
+                    reqwest::Method::PUT,
+                    "me/player/volume",
+                    Some(("volume_percent", value.unwrap_or(80).min(100).to_string())),
+                ),
+                _ => return Err(format!("Unknown remote playback action: {action}")),
+            };
+
+        let mut url = url::Url::parse(&format!("{API_BASE}/{path}"))
+            .map_err(|e| format!("Invalid player URL: {e}"))?;
+        if let Some((k, v)) = extra_param {
+            url.query_pairs_mut().append_pair(k, &v);
+        }
+        if let Some(dev) = device_id.filter(|d| !d.trim().is_empty()) {
+            url.query_pairs_mut().append_pair("device_id", dev);
+        }
+
+        self.send_empty_request(method, url.as_str(), client_id)
+            .await
     }
 
     /// Transfers active Spotify Connect playback to this Featherplay device.
@@ -799,6 +916,23 @@ fn collect_playlist_entries(items: Vec<Option<RawPlaylistTrackEntry>>, out: &mut
 }
 
 // --- Raw Spotify Web API Deserialization Models ---
+
+#[derive(Debug, Deserialize)]
+struct RawPlaybackDevice {
+    id: Option<String>,
+    name: Option<String>,
+    #[serde(rename = "type")]
+    device_type: Option<String>,
+    volume_percent: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPlaybackState {
+    is_playing: Option<bool>,
+    progress_ms: Option<u64>,
+    device: Option<RawPlaybackDevice>,
+    item: Option<RawTrack>,
+}
 
 #[derive(Debug, Deserialize)]
 struct RawImage {

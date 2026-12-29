@@ -9,7 +9,8 @@ use config::{AppPaths, AppSettings};
 use mixes_bridge::{DiscoveredMix, MixesBridgeStatus, RefreshMixesResult};
 use serde::Serialize;
 use spotify_api::{
-    AlbumDetail, ArtistDetail, PlaylistSummary, SearchResults, SpotifyApi, TrackItem, UserProfile,
+    AlbumDetail, ArtistDetail, PlaylistSummary, RemotePlaybackState, SearchResults, SpotifyApi,
+    TrackItem, UserProfile,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -248,7 +249,7 @@ async fn discover_spotify_mixes() -> Result<Vec<DiscoveredMix>, String> {
 
 #[tauri::command]
 async fn start_playback(
-    device_id: String,
+    device_id: Option<String>,
     track_uris: Vec<String>,
     start_index: usize,
     seek_to_ms: Option<u32>,
@@ -259,11 +260,33 @@ async fn start_playback(
         .api
         .start_playback(
             &settings.client_id,
-            &device_id,
+            device_id.as_deref(),
             track_uris,
             start_index,
             seek_to_ms.unwrap_or(0),
         )
+        .await
+}
+
+#[tauri::command]
+async fn get_remote_playback_state(
+    state: State<'_, AppState>,
+) -> Result<Option<RemotePlaybackState>, String> {
+    let settings = state.settings.read().await.clone();
+    state.api.get_remote_playback_state(&settings.client_id).await
+}
+
+#[tauri::command]
+async fn remote_player_command(
+    action: String,
+    value: Option<u64>,
+    device_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let settings = state.settings.read().await.clone();
+    state
+        .api
+        .remote_player_command(&settings.client_id, &action, value, device_id.as_deref())
         .await
 }
 
@@ -415,6 +438,8 @@ pub fn run() {
             refresh_mixes,
             discover_spotify_mixes,
             start_playback,
+            get_remote_playback_state,
+            remote_player_command,
             transfer_playback,
             save_volume,
             clear_cache,
