@@ -658,6 +658,148 @@ export function createWebSpotifyBackend() {
         return null;
       }
 
+      case 'get_lyrics': {
+        const title = String(args.trackName || '').trim();
+        const allArtists = String(args.artistName || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const artist = allArtists[0] || '';
+        const album = String(args.albumName || '').trim();
+        const durSec = args.durationMs ? Math.round(Number(args.durationMs) / 1000) : 0;
+        if (!title) {
+          return { found: false, instrumental: false, synced_lyrics: null, plain_lyrics: null, source: 'lrclib' };
+        }
+        const cacheKey = `lrc|${title.toLowerCase()}|${artist.toLowerCase()}|${Math.floor(durSec / 4)}`;
+        if (!args.forceRefresh && memCache.has(cacheKey)) {
+          return memCache.get(cacheKey);
+        }
+        const cleanTitle = title
+          .replace(/[\u2018\u2019]/g, "'")
+          .replace(/[\u201C\u201D]/g, '"')
+          .replace(/\s*\((?:feat\.?|ft\.?|with |from |remaster|deluxe|bonus|version|edit|mono|stereo|anniversary|live|acoustic|unplugged|soundtrack|original|explicit|clean|slowed|sped up)[^)]*\)\s*$/i, '')
+          .replace(/\s*\[[^\]]*\]\s*$/, '')
+          .replace(/\s+-\s+(?:.*(?:remaster|edit|version|mix|live|acoustic|unplugged|deluxe|from |feat|soundtrack|bonus).*)$/i, '')
+          .trim() || title;
+
+        const norm = (s) =>
+          String(s || '')
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const mapRecord = (rec) => {
+          if (!rec) return null;
+          const synced = rec.syncedLyrics?.trim() || null;
+          const plain = rec.plainLyrics?.trim() || null;
+          const instrumental = Boolean(rec.instrumental);
+          if (!instrumental && !synced && !plain) return null;
+          return {
+            found: true,
+            instrumental,
+            synced_lyrics: synced,
+            plain_lyrics: plain,
+            matched_track: rec.trackName || null,
+            matched_artist: rec.artistName || null,
+            source: 'lrclib',
+          };
+        };
+
+        const tryGet = async (t, a, alb) => {
+          const qs = new URLSearchParams({ track_name: t, artist_name: a });
+          if (alb) qs.set('album_name', alb);
+          if (durSec > 0) qs.set('duration', String(durSec));
+          const r = await fetch(`https://lrclib.net/api/get?${qs.toString()}`).catch(() => null);
+          if (!r || !r.ok) return null;
+          return mapRecord(await r.json().catch(() => null));
+        };
+
+        const trySearch = async (paramsObj, requireArtistOrAlbum) => {
+          const qs = new URLSearchParams(paramsObj);
+          const r = await fetch(`https://lrclib.net/api/search?${qs.toString()}`).catch(() => null);
+          if (!r || !r.ok) return null;
+          const list = (await r.json().catch(() => [])) || [];
+          const tNorm = norm(cleanTitle);
+          const aNorms = allArtists.map(norm).filter(Boolean);
+          const albNorm = norm(album);
+          let bestScore = 54;
+          let best = null;
+          for (const rec of list) {
+            const mapped = mapRecord(rec);
+            if (!mapped) continue;
+            const ct = norm(rec.trackName || '');
+            const ca = norm(rec.artistName || '');
+            const calb = norm(rec.albumName || '');
+            if (!tNorm || !(ct === tNorm || ct.includes(tNorm) || tNorm.includes(ct))) continue;
+            const artistMatch = aNorms.some((a) => ca === a || ca.includes(a) || a.includes(ca));
+            const albumMatch = Boolean(albNorm && calb && (calb === albNorm || calb.includes(albNorm) || albNorm.includes(calb)));
+            if (requireArtistOrAlbum && !artistMatch && !albumMatch) continue;
+            let s = mapped.synced_lyrics ? 100 : mapped.plain_lyrics ? 35 : 0;
+            s += ct === tNorm ? 75 : 40;
+            s += artistMatch ? 65 : albumMatch ? 45 : -35;
+            if (durSec > 0 && typeof rec.duration === 'number') {
+              const diff = Math.abs(durSec - rec.duration);
+              s += diff <= 3 ? 80 : diff <= 8 ? 45 : diff <= 16 ? 10 : diff > 28 ? -90 : 0;
+            }
+            if (s > bestScore) {
+              bestScore = s;
+              best = mapped;
+            }
+          }
+          return best;
+        };
+
+        let found = await tryGet(title, artist, album);
+        if (!found && (cleanTitle !== title || album)) {
+          found = await tryGet(cleanTitle, artist, '');
+        }
+        if (!found) {
+          found = await trySearch({ q: `${cleanTitle} ${artist}`.trim() }, false);
+        }
+        if (!found) {
+          found = await trySearch({ track_name: cleanTitle }, true);
+        }
+        if (!found) {
+          for (const a of allArtists.slice(0, 2)) {
+            const r = await fetch(
+              `https://api.lyrics.ovh/v1/${encodeURIComponent(a)}/${encodeURIComponent(cleanTitle)}`
+            ).catch(() => null);
+            if (!r || !r.ok) continue;
+            const data = await r.json().catch(() => null);
+            const raw = data?.lyrics?.trim();
+            if (raw) {
+              const cleaned = raw.startsWith('Paroles de la chanson ')
+                ? raw.slice(raw.indexOf('\n') + 1).trim()
+                : raw;
+              if (cleaned) {
+                found = {
+                  found: true,
+                  instrumental: false,
+                  synced_lyrics: null,
+                  plain_lyrics: cleaned,
+                  matched_track: cleanTitle,
+                  matched_artist: a,
+                  source: 'lyrics.ovh',
+                };
+                break;
+              }
+            }
+          }
+        }
+        const out = found || {
+          found: false,
+          instrumental: false,
+          synced_lyrics: null,
+          plain_lyrics: null,
+          matched_track: null,
+          matched_artist: null,
+          source: 'lrclib',
+        };
+        if (out.found) memCache.set(cacheKey, out);
+        return out;
+      }
+
       case 'clear_cache':
         memCache.clear();
         return null;

@@ -1065,6 +1065,31 @@ export function createDemoBackend() {
         };
       }
 
+      case 'get_lyrics': {
+        const title = args.trackName || 'Synth Demo';
+        const artist = args.artistName || 'Eurydice Synth';
+        const synced = [
+          `[00:00.50] ✦ ${title}`,
+          `[00:04.20] Warm analog pads drifting through the quiet room`,
+          `[00:09.00] Click any lyric line to jump straight to that beat`,
+          `[00:14.40] Synthesized live right inside your browser`,
+          `[00:20.00] Soft bassline pulsing under midnight chords`,
+          `[00:26.20] Sign in with Spotify to sync real tracks via LRCLIB`,
+          `[00:32.50] Floating light across the waveform`,
+          `[00:39.00] Letting the arpeggio carry the melody home`,
+          `[00:46.00] ♪  Instrumental outro  ♪`,
+        ].join('\n');
+        return {
+          found: true,
+          instrumental: false,
+          synced_lyrics: synced,
+          plain_lyrics: null,
+          matched_track: title,
+          matched_artist: artist,
+          source: 'demo',
+        };
+      }
+
       case 'get_remote_playback_state':
       case 'save_volume':
       case 'clear_cache':

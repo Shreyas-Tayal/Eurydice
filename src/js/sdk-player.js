@@ -29,17 +29,19 @@ function loadSpotifySdk() {
     };
 
     const existing = document.querySelector(`script[src="${SDK_SCRIPT_URL}"]`);
-    if (!existing) {
-      const script = document.createElement('script');
-      script.src = SDK_SCRIPT_URL;
-      script.async = true;
-      script.onerror = () => {
-        window.clearTimeout(timer);
-        sdkLoadPromise = null;
-        reject(new Error('Failed to load Spotify Web Playback SDK script.'));
-      };
-      document.head.appendChild(script);
+    if (existing) {
+      // Remove any stale/failed script tag from a prior timed-out attempt so retry actually reloads
+      existing.remove();
     }
+    const script = document.createElement('script');
+    script.src = SDK_SCRIPT_URL;
+    script.async = true;
+    script.onerror = () => {
+      window.clearTimeout(timer);
+      sdkLoadPromise = null;
+      reject(new Error('Failed to load Spotify Web Playback SDK script.'));
+    };
+    document.head.appendChild(script);
   });
 
   return sdkLoadPromise;
@@ -59,28 +61,31 @@ export class SpotifySdkPlayer {
     this.connectingPromise = null;
   }
 
-  async connect(deviceName = 'Eurydice', volumePercent = 80) {
-    if (this.connected && this.deviceId && this.player) {
+  async connect(deviceName = 'Eurydice', volumePercent = 80, { force = false } = {}) {
+    if (!force && this.connected && this.deviceId && this.player) {
       return this.deviceId;
     }
-    if (this.connectingPromise) {
+    if (!force && this.connectingPromise) {
       return this.connectingPromise;
     }
 
     this.deviceName = deviceName;
     this.disconnect();
+    this.connectingPromise = null;
 
     this.onStateChange({
       connected: false,
+      connecting: true,
       device_name: deviceName,
-      status_message: 'Connecting Web Playback SDK...',
+      status_message: 'Connecting...',
     });
 
-    this.connectingPromise = (async () => {
+    const runPromise = (async () => {
       try {
         const Spotify = await loadSpotifySdk();
         const initialVolume = Math.max(0, Math.min(1, (volumePercent ?? 80) / 100));
 
+        let rejectTokenFailure = null;
         const player = new Spotify.Player({
           name: deviceName,
           volume: initialVolume,
@@ -89,7 +94,9 @@ export class SpotifySdkPlayer {
               const token = await this.getAccessToken();
               cb(token);
             } catch (err) {
-              this.onError?.(`Token refresh error: ${err}`);
+              const msg = `Token refresh error: ${err}`;
+              this.onError?.(msg);
+              rejectTokenFailure?.(new Error(msg));
             }
           },
         });
@@ -97,6 +104,7 @@ export class SpotifySdkPlayer {
         this.player = player;
 
         const readyPromise = new Promise((resolve, reject) => {
+          rejectTokenFailure = reject;
           const timeout = window.setTimeout(() => {
             reject(new Error('Timed out waiting for Spotify Connect device ready event.'));
           }, 15000);
@@ -107,6 +115,7 @@ export class SpotifySdkPlayer {
             this.connected = true;
             this.onStateChange({
               connected: true,
+              connecting: false,
               device_id,
               device_name: deviceName,
               status_message: deviceName,
@@ -118,7 +127,8 @@ export class SpotifySdkPlayer {
             this.connected = false;
             this.onStateChange({
               connected: false,
-              status_message: 'Offline (click to reconnect)',
+              connecting: false,
+              status_message: 'Disconnected',
             });
           });
 
@@ -203,15 +213,19 @@ export class SpotifySdkPlayer {
         this.connected = false;
         this.onStateChange({
           connected: false,
-          status_message: 'Disconnected (click to retry)',
+          connecting: false,
+          status_message: 'Disconnected',
         });
         throw err;
       } finally {
-        this.connectingPromise = null;
+        if (this.connectingPromise === runPromise) {
+          this.connectingPromise = null;
+        }
       }
     })();
 
-    return this.connectingPromise;
+    this.connectingPromise = runPromise;
+    return runPromise;
   }
 
   async activateElement() {

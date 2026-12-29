@@ -1136,22 +1136,25 @@ body.is-web-preview .form-row-2 {
   flex-direction: column;
 }
 
-/* Full-page atmospheric cover-art bleed for Playlist & Album views */
+/* Full-page atmospheric cover-art bleed for Playlist, Album & Lyrics views */
 #playlist-view,
-#album-view {
+#album-view,
+#lyrics-view {
   position: relative;
   overflow: hidden;
   --tracklist-bg: var(--bg-base);
 }
 #playlist-view.has-page-banner,
-#album-view.has-page-banner {
+#album-view.has-page-banner,
+#lyrics-view.has-page-banner {
   --tracklist-bg: color-mix(in srgb, rgb(var(--page-tint-rgb, var(--bg-base-rgb))) 18%, var(--bg-base));
 }
 #playlist-view.is-liked-page {
   --tracklist-bg: color-mix(in srgb, #f43f5e 8%, var(--bg-base));
 }
 #playlist-view::before,
-#album-view::before {
+#album-view::before,
+#lyrics-view::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -1164,11 +1167,13 @@ body.is-web-preview .form-row-2 {
   z-index: 0;
 }
 #playlist-view.has-page-banner::before,
-#album-view.has-page-banner::before {
+#album-view.has-page-banner::before,
+#lyrics-view.has-page-banner::before {
   opacity: 1;
 }
 #playlist-view::after,
-#album-view::after {
+#album-view::after,
+#lyrics-view::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -1185,8 +1190,17 @@ body.is-web-preview .form-row-2 {
   z-index: 0;
 }
 #playlist-view.has-page-banner::after,
-#album-view.has-page-banner::after {
+#album-view.has-page-banner::after,
+#lyrics-view.has-page-banner::after {
   opacity: 1;
+}
+#lyrics-view.has-page-banner::after {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--bg-base-rgb), 0.34) 0%,
+    rgba(var(--bg-base-rgb), 0.56) 45%,
+    rgba(var(--bg-base-rgb), 0.80) 100%
+  );
 }
 #playlist-view.is-liked-page::after {
   opacity: 1;
@@ -1202,7 +1216,8 @@ body.is-web-preview .form-row-2 {
     );
 }
 #playlist-view > *,
-#album-view > :not(.album-back-btn) {
+#album-view > :not(.album-back-btn),
+#lyrics-view > * {
   position: relative;
   z-index: 1;
 }
@@ -2002,6 +2017,186 @@ body.gpu-accelerated #album-view::before {
   margin-bottom: 14px;
 }
 
+/* Synced Live Lyrics View */
+.lyrics-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 26px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+.lyrics-track-pill {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.lyrics-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+.lyrics-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.lyrics-track-meta {
+  min-width: 0;
+}
+.lyrics-track-title {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lyrics-track-artist {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lyrics-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.lyrics-mode-badge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent-hover);
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+}
+.lyrics-mode-badge.is-plain {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-secondary);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.lyrics-scroll {
+  padding: 0;
+}
+.lyrics-body {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 44px 42px 180px;
+}
+.lyrics-lines {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+.lyric-line {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border-radius: 10px;
+  font-size: clamp(22px, 2.5vw, 31px);
+  font-weight: 700;
+  line-height: 1.38;
+  letter-spacing: -0.015em;
+  color: rgba(255, 255, 255, 0.44);
+  cursor: pointer;
+  transform-origin: left center;
+  transition: color 0.2s ease, transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.14s ease;
+}
+.lyric-line:hover {
+  color: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.05);
+}
+.lyric-line.is-past {
+  color: rgba(255, 255, 255, 0.26);
+}
+.lyric-line.is-past:hover {
+  color: rgba(255, 255, 255, 0.72);
+}
+.lyric-line.is-active {
+  color: #ffffff;
+  transform: scale(1.025);
+  text-shadow: 0 2px 22px rgba(var(--now-tint-a, var(--accent-rgb)), 0.42);
+}
+.lyric-line.is-break {
+  font-size: 20px;
+  letter-spacing: 0.3em;
+  color: rgba(255, 255, 255, 0.26);
+}
+.lyric-line.is-break.is-active {
+  color: var(--accent-hover);
+}
+.lyrics-lines.is-plain {
+  gap: 8px;
+}
+.lyric-line-plain {
+  margin: 0;
+  font-size: clamp(19px, 2vw, 24px);
+  font-weight: 600;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.86);
+}
+.lyric-line-spacer {
+  margin: 0;
+  height: 14px;
+}
+.lyrics-empty-state {
+  min-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+}
+.lyrics-empty-icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  color: var(--text-muted);
+}
+.lyrics-empty-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+.lyrics-empty-sub {
+  margin: 0;
+  max-width: 380px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.lyrics-spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--accent);
+  animation: spin360 0.9s linear infinite;
+}
+
 /* Home View — rich gradual top-to-bottom theme descent */
 #home-view {
   background:
@@ -2515,11 +2710,13 @@ body.gpu-accelerated #album-view::before {
 }
 .shuffle-toggle-btn.active,
 .repeat-toggle-btn.active,
-.queue-toggle-btn.active {
+.queue-toggle-btn.active,
+.lyrics-toggle-btn.active {
   color: var(--accent);
 }
 .shuffle-toggle-btn.active::before,
-.repeat-toggle-btn.active::before {
+.repeat-toggle-btn.active::before,
+.lyrics-toggle-btn.active::before {
   content: "";
   position: absolute;
   bottom: 1px;

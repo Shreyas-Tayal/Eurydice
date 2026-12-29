@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod lyrics;
 mod mem_trim;
 mod mixes_bridge;
 mod spotify_api;
@@ -7,6 +8,7 @@ mod taskbar_controls;
 
 use auth::AuthManager;
 use config::{AppPaths, AppSettings};
+use lyrics::LyricsResult;
 use mixes_bridge::{DiscoveredMix, MixesBridgeStatus, RefreshMixesResult};
 use serde::Serialize;
 use spotify_api::{
@@ -420,6 +422,26 @@ fn window_start_dragging(window: tauri::WebviewWindow) {
 }
 
 #[tauri::command]
+async fn get_lyrics(
+    track_name: String,
+    artist_name: String,
+    album_name: Option<String>,
+    duration_ms: Option<u64>,
+    force_refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<LyricsResult, String> {
+    lyrics::fetch_lyrics(
+        &state.paths.cache_dir,
+        &track_name,
+        &artist_name,
+        album_name.as_deref(),
+        duration_ms,
+        force_refresh.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Only HTTPS URLs are permitted.".to_string());
@@ -578,6 +600,7 @@ pub fn run() {
             window_close,
             window_start_dragging,
             open_external_url,
+            get_lyrics,
             search_spotify,
             get_artist_detail,
             get_album_detail,

@@ -603,6 +603,26 @@
             </div>
             <div id="moods-content" class="subview-scroll moods-scroll"></div>
           </div>
+
+          <!-- Synced Live Lyrics View -->
+          <div id="lyrics-view" class="view-pane lyrics-view-pane hidden">
+            <div class="lyrics-topbar">
+              <div class="lyrics-track-pill">
+                <div id="lyrics-art" class="lyrics-art"></div>
+                <div class="lyrics-track-meta">
+                  <div id="lyrics-track-title" class="lyrics-track-title">Nothing playing</div>
+                  <div id="lyrics-track-artist" class="lyrics-track-artist">Play a song to view live lyrics</div>
+                </div>
+              </div>
+              <div class="lyrics-topbar-right">
+                <button id="btn-lyrics-sync" class="btn btn-secondary btn-xs hidden" type="button">Sync</button>
+                <button id="btn-lyrics-close" class="icon-btn" type="button" data-tooltip="Close lyrics" aria-label="Close lyrics">✕</button>
+              </div>
+            </div>
+            <div id="lyrics-scroll" class="subview-scroll lyrics-scroll">
+              <div id="lyrics-body" class="lyrics-body"></div>
+            </div>
+          </div>
         </main>
       </div>
 
@@ -704,6 +724,22 @@
               <polyline points="5 12 12 5 19 12" />
             </svg>
             <span id="push-likes-pill-label">Push 0</span>
+          </button>
+
+          <button
+            id="btn-lyrics"
+            class="icon-btn lyrics-toggle-btn"
+            type="button"
+            data-tooltip="Lyrics"
+            aria-label="Toggle lyrics"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4" />
+              <path d="M19 17V5a2 2 0 0 0-2-2H4" />
+              <line x1="10" y1="8" x2="15" y2="8" />
+              <line x1="10" y1="12" x2="15" y2="12" />
+            </svg>
           </button>
 
           <button
@@ -982,7 +1018,7 @@
             <label class="settings-toggle-row desktop-only-port">
               <div class="settings-toggle-copy">
                 <span class="settings-toggle-title">Auto-trim idle memory</span>
-                <span class="settings-toggle-sub">Gently reclaim cold RAM after 60s of inactivity while Eurydice is open.</span>
+                <span class="settings-toggle-sub">Gently reclaim cold GPU &amp; Chromium RAM after 12s of inactivity while Eurydice is open.</span>
               </div>
               <input id="toggle-idle-trim" class="settings-switch" type="checkbox" />
             </label>
