@@ -163,11 +163,16 @@ function mapPlaylist(raw) {
   const rawName = raw.name || 'Untitled Playlist';
   const endsMirror = /\(Mirror\)\s*$/i.test(rawName);
   const cleanName = endsMirror ? rawName.replace(/\s*\(Mirror\)\s*$/i, '').trim() : rawName;
+  const desc = raw.description || '';
   const count = Number(raw.items?.total ?? raw.tracks?.total ?? 0);
+  const isMirroredMix =
+    endsMirror ||
+    /\b(?:eurydice|featherplay)\b/i.test(desc) ||
+    (count === 50 && /(?:\s+Mix|\s+Radio)$/i.test(cleanName));
   return {
     id: raw.id,
     name: cleanName,
-    description: raw.description || '',
+    description: desc,
     owner_name: raw.owner?.display_name || raw.owner?.id || 'Spotify',
     owner_id: raw.owner?.id || null,
     track_count: count,
@@ -175,7 +180,7 @@ function mapPlaylist(raw) {
     thumb_url: pickThumbImage(raw.images),
     uri: raw.uri || `spotify:playlist:${raw.id}`,
     snapshot_id: raw.snapshot_id || '',
-    is_mirrored_mix: endsMirror,
+    is_mirrored_mix: isMirroredMix,
     source_uri: null,
     last_synced_at: null,
   };

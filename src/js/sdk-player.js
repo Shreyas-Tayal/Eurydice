@@ -141,7 +141,10 @@ export class SpotifySdkPlayer {
 
           player.addListener('authentication_error', ({ message }) => {
             window.clearTimeout(timeout);
-            const msg = `Spotify SDK auth error: ${message}`;
+            const isWeb = !window.__TAURI__?.core?.invoke;
+            const msg = isWeb
+              ? `Spotify SDK auth failed (${message}) — allow this site in privacy/tracker blockers (e.g. Privacy Badger, Shields, ETP) and refresh.`
+              : `Spotify SDK auth error: ${message}`;
             this.onError?.(msg);
             reject(new Error(msg));
           });
