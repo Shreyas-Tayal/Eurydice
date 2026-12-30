@@ -175,12 +175,16 @@ export class SpotifySdkPlayer {
             }
             this.isActiveDevice = true;
             const cur = sdkState.track_window?.current_track;
+            const repeatMap = ['off', 'context', 'track'];
+            const repeatMode =
+              typeof sdkState.repeat_mode === 'number' ? repeatMap[sdkState.repeat_mode] || 'off' : undefined;
             this.onStateChange({
               connected: true,
               is_active_local: true,
               remote_device_id: null,
               remote_device_name: null,
               is_playing: !sdkState.paused,
+              ...(repeatMode !== undefined ? { repeat_mode: repeatMode } : {}),
               position_ms: sdkState.position ?? 0,
               duration_ms: sdkState.duration ?? cur?.duration_ms ?? 0,
               current_track_uri: cur?.uri ?? null,

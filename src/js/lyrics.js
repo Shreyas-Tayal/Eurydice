@@ -217,17 +217,29 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
 
     const parsed = result.synced_lyrics ? parseLrc(result.synced_lyrics) : [];
     if (parsed.length > 0) {
-      syncedLines = parsed;
+      // If the track has a noticeable instrumental intro before vocals begin, prepend an animated
+      // waiting indicator so live sync feels active instead of every upcoming line looking frozen.
+      const linesWithIntro =
+        parsed[0].timeMs >= 3000
+          ? [{ timeMs: 0, text: '', isBreak: true, isIntro: true }, ...parsed]
+          : parsed;
+      syncedLines = linesWithIntro;
       const frag = document.createDocumentFragment();
       const list = document.createElement('div');
       list.className = 'lyrics-lines is-synced';
 
-      parsed.forEach((line, idx) => {
+      linesWithIntro.forEach((line, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `lyric-line${line.isBreak ? ' is-break' : ''}`;
         btn.dataset.idx = String(idx);
-        btn.textContent = line.isBreak ? '• • •' : line.text;
+        if (line.isBreak) {
+          btn.setAttribute('aria-label', line.isIntro ? 'Instrumental intro' : 'Instrumental break');
+          btn.innerHTML =
+            '<span class="lyric-break-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
+        } else {
+          btn.textContent = line.text;
+        }
         btn.addEventListener('click', () => {
           window.clearTimeout(scrollCheckTimer);
           isUnsynced = false;

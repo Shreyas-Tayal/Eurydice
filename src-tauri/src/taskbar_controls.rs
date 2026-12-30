@@ -523,6 +523,8 @@ mod win32 {
                 let boxed_app = Box::into_raw(Box::new(app_handle)) as usize;
                 if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, boxed_app) == 0 {
                     drop(Box::from_raw(boxed_app as *mut AppHandle));
+                    drop(st);
+                    return;
                 }
 
                 add_buttons(&st);

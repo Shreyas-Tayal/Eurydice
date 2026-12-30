@@ -3,7 +3,7 @@
  * Runs locally in memory (<1 ms, zero API calls).
  */
 
-export const SORT_OPTIONS = [
+const SORT_OPTIONS = [
   { key: 'custom', label: 'Custom order', defaultDir: 'asc' },
   { key: 'title', label: 'Title', defaultDir: 'asc' },
   { key: 'artist', label: 'Artist', defaultDir: 'asc' },

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const LRCLIB_BASE: &str = "https://lrclib.net/api";
@@ -181,12 +182,16 @@ fn cache_key(track_name: &str, artist_name: &str, duration_sec: u64) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn build_client() -> Result<Client, String> {
-    Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("Failed creating lyrics HTTP client: {e}"))
+static LYRICS_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn shared_client() -> &'static Client {
+    LYRICS_CLIENT.get_or_init(|| {
+        Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
 }
 
 async fn try_exact_get(
@@ -254,6 +259,7 @@ fn pick_best_lrclib_candidate(
         }
 
         let title_matches = !title_norm.is_empty()
+            && !cand_title.is_empty()
             && (cand_title == title_norm
                 || cand_title.contains(&title_norm)
                 || title_norm.contains(&cand_title));
@@ -262,6 +268,7 @@ fn pick_best_lrclib_candidate(
         }
 
         let artist_matches = !artist_norms.is_empty()
+            && !cand_artist.is_empty()
             && artist_norms
                 .iter()
                 .any(|a| cand_artist == *a || cand_artist.contains(a) || a.contains(&cand_artist));
@@ -430,7 +437,7 @@ pub async fn fetch_lyrics(
         }
     }
 
-    let client = build_client()?;
+    let client = shared_client();
     let all_artists: Vec<String> = artist
         .split(',')
         .map(str::trim)
@@ -441,11 +448,11 @@ pub async fn fetch_lyrics(
     let clean_title = clean_track_title(title);
 
     // 1. Exact LRCLIB match with full metadata
-    let mut result = try_exact_get(&client, title, primary_artist, album_name, duration_sec).await;
+    let mut result = try_exact_get(client, title, primary_artist, album_name, duration_sec).await;
 
     // 2. Cleaned-title exact match without album constraint (handles Remastered / From "..." / feat.)
     if result.is_none() && (clean_title != title || album_name.is_some()) {
-        result = try_exact_get(&client, &clean_title, primary_artist, None, duration_sec).await;
+        result = try_exact_get(client, &clean_title, primary_artist, None, duration_sec).await;
     }
 
     // 3. LRCLIB search with cleaned title + primary artist (scores across ALL track artists & album)
@@ -456,7 +463,7 @@ pub async fn fetch_lyrics(
             format!("{clean_title} {primary_artist}")
         };
         result = try_lrclib_search(
-            &client,
+            client,
             &[("q", q)],
             &clean_title,
             &all_artists,
@@ -471,7 +478,7 @@ pub async fn fetch_lyrics(
     //    LRCLIB lists a different featured artist or composer first, requiring strict artist/album match)
     if result.is_none() {
         result = try_lrclib_search(
-            &client,
+            client,
             &[("track_name", clean_title.clone())],
             &clean_title,
             &all_artists,
@@ -484,7 +491,7 @@ pub async fn fetch_lyrics(
 
     // 5. Plain-lyrics backup via lyrics.ovh when LRCLIB doesn't have the song at all
     if result.is_none() {
-        result = try_lyrics_ovh_fallback(&client, &clean_title, &all_artists).await;
+        result = try_lyrics_ovh_fallback(client, &clean_title, &all_artists).await;
     }
 
     let final_res = result.unwrap_or_else(LyricsResult::not_found);

@@ -20,6 +20,8 @@ const SCOPES = [
   'user-read-currently-playing',
   'playlist-read-private',
   'playlist-read-collaborative',
+  'playlist-modify-public',
+  'playlist-modify-private',
   'user-library-read',
   'user-library-modify',
 ].join(' ');
@@ -167,6 +169,7 @@ function mapPlaylist(raw) {
     name: cleanName,
     description: raw.description || '',
     owner_name: raw.owner?.display_name || raw.owner?.id || 'Spotify',
+    owner_id: raw.owner?.id || null,
     track_count: count,
     image_url: pickBestImage(raw.images),
     thumb_url: pickThumbImage(raw.images),
@@ -381,7 +384,8 @@ export function createWebSpotifyBackend() {
       try {
         page = await apiRequest('GET', url);
       } catch (err) {
-        if (!triedFallback && url.includes('/items?')) {
+        const msg = String(err);
+        if (!triedFallback && out.length === 0 && url.includes('/items?') && (msg.includes('404') || msg.includes('405'))) {
           triedFallback = true;
           url = `${API_BASE}/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`;
           continue;
@@ -697,6 +701,120 @@ export function createWebSpotifyBackend() {
         });
         return null;
 
+      case 'add_to_queue': {
+        const qs = new URLSearchParams({ uri: args.trackUri });
+        if (args.deviceId) qs.set('device_id', args.deviceId);
+        await apiRequest('POST', `${API_BASE}/me/player/queue?${qs.toString()}`, { allowEmpty: true });
+        return null;
+      }
+
+      case 'create_playlist': {
+        const payload = {
+          name: String(args.name || '').trim(),
+          description: String(args.description || '').trim(),
+          public: Boolean(args.isPublic),
+        };
+        let raw;
+        try {
+          raw = await apiRequest('POST', `${API_BASE}/me/playlists`, { body: payload });
+        } catch (err) {
+          if (String(err).includes('404') || String(err).includes('405')) {
+            const me = cachedUser || (await handleInvoke('get_current_user'));
+            raw = await apiRequest('POST', `${API_BASE}/users/${encodeURIComponent(me.id)}/playlists`, {
+              body: payload,
+            });
+          } else {
+            throw err;
+          }
+        }
+        memCache.delete('playlists');
+        const mapped = mapPlaylist(raw);
+        const me = cachedUser;
+        if (me?.display_name && (mapped.owner_id === me.id || mapped.owner_name === me.id)) {
+          mapped.owner_name = me.display_name;
+        }
+        return mapped;
+      }
+
+      case 'rename_playlist': {
+        const cleanName = String(args.name || '').trim();
+        const cleanDesc = String(args.description || '').trim();
+        const body = { name: cleanName };
+        if (cleanDesc) body.description = cleanDesc;
+        const url = `${API_BASE}/playlists/${encodeURIComponent(args.playlistId)}`;
+        try {
+          await apiRequest('PUT', url, { body, allowEmpty: true });
+        } catch (err) {
+          if (cleanDesc && String(err).includes('400')) {
+            await apiRequest('PUT', url, { body: { name: cleanName }, allowEmpty: true });
+          } else {
+            throw err;
+          }
+        }
+        memCache.delete('playlists');
+        return null;
+      }
+
+      case 'delete_playlist': {
+        const pid = String(args.playlistId || '').trim();
+        const libParams = new URLSearchParams({ uris: `spotify:playlist:${pid}` });
+        try {
+          await apiRequest('DELETE', `${API_BASE}/me/library?${libParams}`, { allowEmpty: true });
+        } catch (err) {
+          const msg = String(err);
+          if (msg.includes('400') || msg.includes('404') || msg.includes('405')) {
+            await apiRequest('DELETE', `${API_BASE}/playlists/${encodeURIComponent(pid)}/followers`, {
+              allowEmpty: true,
+            });
+          } else {
+            throw err;
+          }
+        }
+        memCache.delete(`pl:${pid}`);
+        memCache.delete('playlists');
+        return null;
+      }
+
+      case 'add_tracks_to_playlist': {
+        const pid = encodeURIComponent(args.playlistId);
+        const body = { uris: Array.isArray(args.uris) ? args.uris : [] };
+        try {
+          await apiRequest('POST', `${API_BASE}/playlists/${pid}/items`, { body, allowEmpty: true });
+        } catch (err) {
+          if (String(err).includes('404') || String(err).includes('405')) {
+            await apiRequest('POST', `${API_BASE}/playlists/${pid}/tracks`, { body, allowEmpty: true });
+          } else {
+            throw err;
+          }
+        }
+        memCache.delete(`pl:${args.playlistId}`);
+        memCache.delete('playlists');
+        return null;
+      }
+
+      case 'remove_tracks_from_playlist': {
+        const pid = encodeURIComponent(args.playlistId);
+        const items = (Array.isArray(args.uris) ? args.uris : []).map((uri) => ({ uri }));
+        try {
+          await apiRequest('DELETE', `${API_BASE}/playlists/${pid}/items`, {
+            body: { items },
+            allowEmpty: true,
+          });
+        } catch (err) {
+          if (String(err).includes('404') || String(err).includes('405') || String(err).includes('400')) {
+            await apiRequest('DELETE', `${API_BASE}/playlists/${pid}/tracks`, {
+              body: { tracks: items },
+              allowEmpty: true,
+            });
+          } else {
+            throw err;
+          }
+        }
+        memCache.delete(`pl:${args.playlistId}`);
+        memCache.delete('playlists');
+        return null;
+      }
+
       case 'save_volume': {
         const prev = loadSettings();
         saveSettings({
@@ -722,13 +840,35 @@ export function createWebSpotifyBackend() {
         if (!args.forceRefresh && memCache.has(cacheKey)) {
           return memCache.get(cacheKey);
         }
-        const cleanTitle = title
-          .replace(/[\u2018\u2019]/g, "'")
-          .replace(/[\u201C\u201D]/g, '"')
-          .replace(/\s*\((?:feat\.?|ft\.?|with |from |remaster|deluxe|bonus|version|edit|mono|stereo|anniversary|live|acoustic|unplugged|soundtrack|original|explicit|clean|slowed|sped up)[^)]*\)\s*$/i, '')
-          .replace(/\s*\[[^\]]*\]\s*$/, '')
-          .replace(/\s+-\s+(?:.*(?:remaster|edit|version|mix|live|acoustic|unplugged|deluxe|from |feat|soundtrack|bonus).*)$/i, '')
-          .trim() || title;
+        const stripTitleDecorations = (raw) => {
+          let s = String(raw || '')
+            .replace(/[\u2018\u2019]/g, "'")
+            .replace(/[\u201C\u201D]/g, '"')
+            .trim();
+          let prev;
+          do {
+            prev = s;
+            s = s
+              .replace(/\s*\((?:feat\.?|ft\.?|with |from |remaster|deluxe|bonus|version|edit|mono|stereo|anniversary|live|acoustic|unplugged|soundtrack|original|explicit|clean|slowed|sped up)[^)]*\)\s*$/i, '')
+              .replace(/\s*\[[^\]]*\]\s*$/, '')
+              .replace(/\s+-\s+(?:.*(?:remaster|edit|version|mix|live|acoustic|unplugged|deluxe|from |feat|soundtrack|bonus|mono|stereo).*)$/i, '')
+              .trim();
+          } while (s && s !== prev);
+          return s || String(raw || '').trim();
+        };
+        const cleanTitle = stripTitleDecorations(title);
+
+        const fetchWithTimeout = async (url, timeoutMs = 10_000) => {
+          const ctrl = new AbortController();
+          const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+          try {
+            return await fetch(url, { signal: ctrl.signal });
+          } catch {
+            return null;
+          } finally {
+            window.clearTimeout(timer);
+          }
+        };
 
         const norm = (s) =>
           String(s || '')
@@ -758,14 +898,14 @@ export function createWebSpotifyBackend() {
           const qs = new URLSearchParams({ track_name: t, artist_name: a });
           if (alb) qs.set('album_name', alb);
           if (durSec > 0) qs.set('duration', String(durSec));
-          const r = await fetch(`https://lrclib.net/api/get?${qs.toString()}`).catch(() => null);
+          const r = await fetchWithTimeout(`https://lrclib.net/api/get?${qs.toString()}`);
           if (!r || !r.ok) return null;
           return mapRecord(await r.json().catch(() => null));
         };
 
         const trySearch = async (paramsObj, requireArtistOrAlbum) => {
           const qs = new URLSearchParams(paramsObj);
-          const r = await fetch(`https://lrclib.net/api/search?${qs.toString()}`).catch(() => null);
+          const r = await fetchWithTimeout(`https://lrclib.net/api/search?${qs.toString()}`);
           if (!r || !r.ok) return null;
           const list = (await r.json().catch(() => [])) || [];
           const tNorm = norm(cleanTitle);
@@ -776,11 +916,11 @@ export function createWebSpotifyBackend() {
           for (const rec of list) {
             const mapped = mapRecord(rec);
             if (!mapped) continue;
-            const ct = norm(rec.trackName || '');
+            const ct = norm(stripTitleDecorations(rec.trackName || ''));
             const ca = norm(rec.artistName || '');
             const calb = norm(rec.albumName || '');
-            if (!tNorm || !(ct === tNorm || ct.includes(tNorm) || tNorm.includes(ct))) continue;
-            const artistMatch = aNorms.some((a) => ca === a || ca.includes(a) || a.includes(ca));
+            if (!tNorm || !ct || !(ct === tNorm || ct.includes(tNorm) || tNorm.includes(ct))) continue;
+            const artistMatch = Boolean(ca) && aNorms.some((a) => ca === a || ca.includes(a) || a.includes(ca));
             const albumMatch = Boolean(albNorm && calb && (calb === albNorm || calb.includes(albNorm) || albNorm.includes(calb)));
             if (requireArtistOrAlbum && !artistMatch && !albumMatch) continue;
             let s = mapped.synced_lyrics ? 100 : mapped.plain_lyrics ? 35 : 0;
@@ -810,9 +950,10 @@ export function createWebSpotifyBackend() {
         }
         if (!found) {
           for (const a of allArtists.slice(0, 2)) {
-            const r = await fetch(
-              `https://api.lyrics.ovh/v1/${encodeURIComponent(a)}/${encodeURIComponent(cleanTitle)}`
-            ).catch(() => null);
+            const r = await fetchWithTimeout(
+              `https://api.lyrics.ovh/v1/${encodeURIComponent(a)}/${encodeURIComponent(cleanTitle)}`,
+              6_000
+            );
             if (!r || !r.ok) continue;
             const data = await r.json().catch(() => null);
             const raw = data?.lyrics?.trim();
@@ -858,7 +999,6 @@ export function createWebSpotifyBackend() {
   }
 
   return {
-    getWebRedirectUri,
     handleOAuthCallbackIfPresent,
     handleInvoke,
   };

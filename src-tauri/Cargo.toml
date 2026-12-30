@@ -26,10 +26,8 @@ url = "2"
 open = "5"
 dotenvy = "0.15"
 dirs = "5"
-thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
-chrono = { version = "0.4", features = ["serde"] }
 
 [profile.release]
 codegen-units = 1

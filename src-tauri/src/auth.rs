@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use url::Url;
 
 const SPOTIFY_AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
@@ -25,6 +25,8 @@ pub const SPOTIFY_SCOPES: &[&str] = &[
     "user-read-email",
     "playlist-read-private",
     "playlist-read-collaborative",
+    "playlist-modify-public",
+    "playlist-modify-private",
     "user-library-read",
     "user-library-modify",
     "user-read-playback-state",
@@ -60,6 +62,7 @@ pub struct AuthManager {
     paths: AppPaths,
     http: reqwest::Client,
     tokens: Arc<RwLock<Option<TokenSet>>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl AuthManager {
@@ -77,6 +80,7 @@ impl AuthManager {
             paths,
             http,
             tokens: Arc::new(RwLock::new(initial)),
+            refresh_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -191,8 +195,23 @@ impl AuthManager {
     }
 
     pub async fn refresh_access_token(&self, client_id: &str) -> Result<TokenSet, String> {
+        let before_access = {
+            let guard = self.tokens.read().await;
+            guard.as_ref().map(|t| t.access_token.clone())
+        };
+
+        // Single-flight lock so concurrent callers (startup / parallel 401s) share one refresh.
+        let _refresh_guard = self.refresh_lock.lock().await;
+
         let existing_refresh = {
             let guard = self.tokens.read().await;
+            if let Some(current) = guard.as_ref() {
+                if before_access.as_deref() != Some(current.access_token.as_str())
+                    && !current.is_expiring_soon()
+                {
+                    return Ok(current.clone());
+                }
+            }
             guard
                 .as_ref()
                 .and_then(|t| t.refresh_token.clone())
@@ -237,21 +256,17 @@ impl AuthManager {
 
     /// Returns a guaranteed-fresh access token, refreshing automatically if near expiry.
     pub async fn get_valid_access_token(&self, client_id: &str) -> Result<String, String> {
-        let needs_refresh = {
+        {
             let guard = self.tokens.read().await;
             match guard.as_ref() {
                 None => return Err("Not signed in to Spotify.".to_string()),
                 Some(t) if !t.is_expiring_soon() => return Ok(t.access_token.clone()),
-                Some(_) => true,
+                Some(_) => {}
             }
-        };
-
-        if needs_refresh {
-            let refreshed = self.refresh_access_token(client_id).await?;
-            return Ok(refreshed.access_token);
         }
 
-        Err("Not signed in to Spotify.".to_string())
+        let refreshed = self.refresh_access_token(client_id).await?;
+        Ok(refreshed.access_token)
     }
 }
 

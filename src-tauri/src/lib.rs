@@ -125,12 +125,6 @@ async fn get_access_token(state: State<'_, AppState>) -> Result<String, String> 
 }
 
 #[tauri::command]
-async fn get_current_user(state: State<'_, AppState>) -> Result<UserProfile, String> {
-    let settings = state.settings.read().await.clone();
-    state.api.get_current_user(&settings.client_id).await
-}
-
-#[tauri::command]
 async fn get_playlists(
     force_refresh: bool,
     state: State<'_, AppState>,
@@ -332,6 +326,84 @@ async fn transfer_playback(
 }
 
 #[tauri::command]
+async fn add_to_queue(
+    track_uri: String,
+    device_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state
+        .api
+        .add_to_queue(&client_id, &track_uri, device_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn create_playlist(
+    name: String,
+    description: Option<String>,
+    is_public: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<PlaylistSummary, String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state
+        .api
+        .create_playlist(
+            &client_id,
+            &name,
+            description.as_deref(),
+            is_public.unwrap_or(false),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn rename_playlist(
+    playlist_id: String,
+    name: String,
+    description: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state
+        .api
+        .rename_playlist(&client_id, &playlist_id, &name, description.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn delete_playlist(playlist_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state.api.delete_playlist(&client_id, &playlist_id).await
+}
+
+#[tauri::command]
+async fn add_tracks_to_playlist(
+    playlist_id: String,
+    uris: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state
+        .api
+        .add_tracks_to_playlist(&client_id, &playlist_id, &uris)
+        .await
+}
+
+#[tauri::command]
+async fn remove_tracks_from_playlist(
+    playlist_id: String,
+    uris: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state
+        .api
+        .remove_tracks_from_playlist(&client_id, &playlist_id, &uris)
+        .await
+}
+
+#[tauri::command]
 async fn save_volume(percent: u8, state: State<'_, AppState>) -> Result<(), String> {
     let clamped = percent.min(100);
     let mut settings = state.settings.write().await;
@@ -522,25 +594,10 @@ pub fn run() {
                     let trim_gen = state.trim_gen.clone();
                     let focused_flag = state.is_focused.clone();
                     let live_flag = state.keep_live_unfocused.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let still_eligible = || {
-                            trim_gen.load(Ordering::Relaxed) == gen
-                                && !focused_flag.load(Ordering::Relaxed)
-                                && !live_flag.load(Ordering::Relaxed)
-                        };
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                        if !still_eligible() { return; }
-                        mem_trim::trim_background_memory();
-
-                        tokio::time::sleep(std::time::Duration::from_secs(25)).await;
-                        if !still_eligible() { return; }
-                        mem_trim::trim_background_memory();
-
-                        loop {
-                            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
-                            if !still_eligible() { break; }
-                            mem_trim::trim_background_memory();
-                        }
+                    spawn_trim_loop(5, 25, move || {
+                        trim_gen.load(Ordering::Relaxed) == gen
+                            && !focused_flag.load(Ordering::Relaxed)
+                            && !live_flag.load(Ordering::Relaxed)
                     });
                 }
             }
@@ -556,24 +613,9 @@ pub fn run() {
                         let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
                         let trim_gen = state.trim_gen.clone();
                         let min_flag = state.is_minimized.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let still_min = || {
-                                trim_gen.load(Ordering::Relaxed) == gen
-                                    && min_flag.load(Ordering::Relaxed)
-                            };
-                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                            if !still_min() { return; }
-                            mem_trim::trim_background_memory();
-
-                            tokio::time::sleep(std::time::Duration::from_secs(22)).await;
-                            if !still_min() { return; }
-                            mem_trim::trim_background_memory();
-
-                            loop {
-                                tokio::time::sleep(std::time::Duration::from_secs(180)).await;
-                                if !still_min() { break; }
-                                mem_trim::trim_background_memory();
-                            }
+                        spawn_trim_loop(3, 22, move || {
+                            trim_gen.load(Ordering::Relaxed) == gen
+                                && min_flag.load(Ordering::Relaxed)
                         });
                     } else {
                         state.trim_gen.fetch_add(1, Ordering::Relaxed);
@@ -588,7 +630,6 @@ pub fn run() {
             start_spotify_login,
             logout,
             get_access_token,
-            get_current_user,
             get_playlists,
             get_playlist_tracks,
             get_liked_songs,
@@ -623,9 +664,42 @@ pub fn run() {
             get_remote_playback_state,
             remote_player_command,
             transfer_playback,
+            add_to_queue,
+            create_playlist,
+            rename_playlist,
+            delete_playlist,
+            add_tracks_to_playlist,
+            remove_tracks_from_playlist,
             save_volume,
             clear_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Eurydice");
+}
+
+fn spawn_trim_loop<F>(first_delay_secs: u64, second_delay_secs: u64, still_eligible: F)
+where
+    F: Fn() -> bool + Send + 'static,
+{
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(first_delay_secs)).await;
+        if !still_eligible() {
+            return;
+        }
+        mem_trim::trim_background_memory();
+
+        tokio::time::sleep(std::time::Duration::from_secs(second_delay_secs)).await;
+        if !still_eligible() {
+            return;
+        }
+        mem_trim::trim_background_memory();
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+            if !still_eligible() {
+                break;
+            }
+            mem_trim::trim_background_memory();
+        }
+    });
 }

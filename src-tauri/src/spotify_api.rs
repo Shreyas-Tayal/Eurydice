@@ -22,6 +22,8 @@ pub struct PlaylistSummary {
     pub name: String,
     pub description: String,
     pub owner_name: String,
+    #[serde(default)]
+    pub owner_id: Option<String>,
     pub track_count: u32,
     pub image_url: Option<String>,
     #[serde(default)]
@@ -122,6 +124,30 @@ pub struct SpotifyApi {
     paths: AppPaths,
 }
 
+struct ApiError {
+    status: Option<StatusCode>,
+    message: String,
+}
+
+impl ApiError {
+    fn from_msg(msg: impl Into<String>) -> Self {
+        Self {
+            status: None,
+            message: msg.into(),
+        }
+    }
+
+    fn has_status(&self, codes: &[StatusCode]) -> bool {
+        self.status.map(|s| codes.contains(&s)).unwrap_or(false)
+    }
+}
+
+impl From<ApiError> for String {
+    fn from(err: ApiError) -> Self {
+        err.message
+    }
+}
+
 impl SpotifyApi {
     pub fn new(auth: AuthManager, paths: AppPaths) -> Self {
         let http = reqwest::Client::builder()
@@ -132,153 +158,136 @@ impl SpotifyApi {
         Self { http, auth, paths }
     }
 
+    /// Unified authenticated Spotify HTTP request helper with single-flight 401 refresh,
+    /// HTTP 429 Retry-After backoff, and structured status errors.
+    async fn send_authed_raw(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        json_body: Option<&serde_json::Value>,
+        client_id: &str,
+        max_429_retries: u8,
+        max_429_wait_secs: u64,
+        scope_hint: Option<&str>,
+    ) -> Result<reqwest::Response, ApiError> {
+        let mut refreshed_once = false;
+        let mut retries_429 = 0u8;
+
+        loop {
+            let token = self
+                .auth
+                .get_valid_access_token(client_id)
+                .await
+                .map_err(ApiError::from_msg)?;
+
+            let mut req = self.http.request(method.clone(), url).bearer_auth(&token);
+            if let Some(body) = json_body {
+                req = req.json(body);
+            } else if method != reqwest::Method::GET {
+                req = req.header(reqwest::header::CONTENT_LENGTH, "0");
+            }
+
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| ApiError::from_msg(format!("Network error calling Spotify API: {e}")))?;
+
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+
+            match status {
+                StatusCode::UNAUTHORIZED if !refreshed_once => {
+                    refreshed_once = true;
+                    self.auth
+                        .refresh_access_token(client_id)
+                        .await
+                        .map_err(ApiError::from_msg)?;
+                    continue;
+                }
+                StatusCode::TOO_MANY_REQUESTS if retries_429 < max_429_retries => {
+                    retries_429 += 1;
+                    let fallback_wait = if max_429_wait_secs <= 15 {
+                        3
+                    } else {
+                        2u64.pow(retries_429 as u32)
+                    };
+                    let wait_secs = parse_retry_after(resp.headers())
+                        .unwrap_or(fallback_wait)
+                        .min(max_429_wait_secs);
+                    log::warn!("Spotify API 429 rate limit — respecting Retry-After: {wait_secs}s");
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    continue;
+                }
+                StatusCode::FORBIDDEN => {
+                    let body = resp.text().await.unwrap_or_default();
+                    let message = if let Some(hint) = scope_hint {
+                        if body.to_lowercase().contains("scope") {
+                            hint.to_string()
+                        } else {
+                            format!("Spotify API error 403 Forbidden: {body}")
+                        }
+                    } else {
+                        format!("Spotify API error 403 Forbidden: {body}")
+                    };
+                    return Err(ApiError {
+                        status: Some(status),
+                        message,
+                    });
+                }
+                _ => {
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(ApiError {
+                        status: Some(status),
+                        message: format!("Spotify API error {status}: {body}"),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn get_json_raw<T: for<'de> Deserialize<'de>>(
+        &self,
+        url: &str,
+        client_id: &str,
+    ) -> Result<T, ApiError> {
+        let resp = self
+            .send_authed_raw(reqwest::Method::GET, url, None, client_id, 3, 30, None)
+            .await?;
+        let status = resp.status();
+        if status != StatusCode::OK {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(ApiError {
+                status: Some(status),
+                message: format!("Spotify API error {status}: {body}"),
+            });
+        }
+        resp.json::<T>()
+            .await
+            .map_err(|e| ApiError::from_msg(format!("Failed decoding Spotify response: {e}")))
+    }
+
     /// Executes a GET request with automatic 401 refresh and HTTP 429 Retry-After handling.
     async fn get_json<T: for<'de> Deserialize<'de>>(
         &self,
         url: &str,
         client_id: &str,
     ) -> Result<T, String> {
-        let mut refreshed_once = false;
-        let mut retries_429 = 0u8;
-
-        loop {
-            let token = self.auth.get_valid_access_token(client_id).await?;
-            let resp = self
-                .http
-                .get(url)
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|e| format!("Network error calling Spotify API: {e}"))?;
-
-            match resp.status() {
-                StatusCode::OK => {
-                    return resp
-                        .json::<T>()
-                        .await
-                        .map_err(|e| format!("Failed decoding Spotify response: {e}"));
-                }
-                StatusCode::UNAUTHORIZED if !refreshed_once => {
-                    refreshed_once = true;
-                    self.auth.refresh_access_token(client_id).await?;
-                    continue;
-                }
-                StatusCode::TOO_MANY_REQUESTS if retries_429 < 3 => {
-                    retries_429 += 1;
-                    let wait_secs = parse_retry_after(resp.headers())
-                        .unwrap_or(2u64.pow(retries_429 as u32))
-                        .min(30);
-                    log::warn!("Spotify API 429 rate limit — respecting Retry-After: {wait_secs}s");
-                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-                    continue;
-                }
-                status => {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(format!("Spotify API error {status}: {body}"));
-                }
-            }
-        }
+        self.get_json_raw(url, client_id).await.map_err(Into::into)
     }
 
-    /// Executes a PUT request with JSON body, automatic 401 refresh, and HTTP 429 Retry-After handling.
-    async fn put_json<B: Serialize>(
-        &self,
-        url: &str,
-        body: &B,
-        client_id: &str,
-    ) -> Result<(), String> {
-        let mut refreshed_once = false;
-        let mut retries_429 = 0u8;
-
-        loop {
-            let token = self.auth.get_valid_access_token(client_id).await?;
-            let resp = self
-                .http
-                .put(url)
-                .bearer_auth(&token)
-                .json(body)
-                .send()
-                .await
-                .map_err(|e| format!("Network error calling Spotify API: {e}"))?;
-
-            match resp.status() {
-                StatusCode::OK | StatusCode::ACCEPTED | StatusCode::NO_CONTENT => return Ok(()),
-                StatusCode::UNAUTHORIZED if !refreshed_once => {
-                    refreshed_once = true;
-                    self.auth.refresh_access_token(client_id).await?;
-                    continue;
-                }
-                StatusCode::TOO_MANY_REQUESTS if retries_429 < 3 => {
-                    retries_429 += 1;
-                    let wait_secs = parse_retry_after(resp.headers())
-                        .unwrap_or(2u64.pow(retries_429 as u32))
-                        .min(30);
-                    log::warn!("Spotify API 429 rate limit — respecting Retry-After: {wait_secs}s");
-                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-                    continue;
-                }
-                status => {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(format!("Spotify playback API error {status}: {body}"));
-                }
-            }
-        }
-    }
-
-    /// Executes a PUT or DELETE request without a JSON body (used by Spotify 2026 `/v1/me/library?uris=...`),
-    /// with automatic 401 refresh and HTTP 429 Retry-After handling.
+    /// Executes a PUT, POST, or DELETE request without a JSON body.
     async fn send_empty_request(
         &self,
         method: reqwest::Method,
         url: &str,
         client_id: &str,
-    ) -> Result<(), String> {
-        let mut refreshed_once = false;
-        let mut retries_429 = 0u8;
-
-        loop {
-            let token = self.auth.get_valid_access_token(client_id).await?;
-            let resp = self
-                .http
-                .request(method.clone(), url)
-                .bearer_auth(&token)
-                .header(reqwest::header::CONTENT_LENGTH, "0")
-                .send()
-                .await
-                .map_err(|e| format!("Network error calling Spotify API: {e}"))?;
-
-            match resp.status() {
-                StatusCode::OK | StatusCode::ACCEPTED | StatusCode::NO_CONTENT => return Ok(()),
-                StatusCode::UNAUTHORIZED if !refreshed_once => {
-                    refreshed_once = true;
-                    self.auth.refresh_access_token(client_id).await?;
-                    continue;
-                }
-                StatusCode::FORBIDDEN => {
-                    let body = resp.text().await.unwrap_or_default();
-                    if body.to_lowercase().contains("scope") {
-                        return Err(
-                            "Missing Spotify 'user-library-modify' permission — click Sign Out and Sign In once to enable pushing Liked Songs."
-                                .to_string(),
-                        );
-                    }
-                    return Err(format!("Spotify API error 403 Forbidden: {body}"));
-                }
-                StatusCode::TOO_MANY_REQUESTS if retries_429 < 3 => {
-                    retries_429 += 1;
-                    let wait_secs = parse_retry_after(resp.headers())
-                        .unwrap_or(2u64.pow(retries_429 as u32))
-                        .min(30);
-                    log::warn!("Spotify API 429 rate limit — respecting Retry-After: {wait_secs}s");
-                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-                    continue;
-                }
-                status => {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(format!("Spotify library API error {status}: {body}"));
-                }
-            }
-        }
+        scope_hint: Option<&str>,
+    ) -> Result<(), ApiError> {
+        self.send_authed_raw(method, url, None, client_id, 3, 30, scope_hint)
+            .await?;
+        Ok(())
     }
 
     /// Pushes batched local Liked Songs additions (`add_uris`) and removals (`remove_uris`)
@@ -290,6 +299,7 @@ impl SpotifyApi {
         add_uris: Vec<String>,
         remove_uris: Vec<String>,
     ) -> Result<Vec<TrackItem>, String> {
+        const LIKED_SCOPE_HINT: &str = "Missing Spotify 'user-library-modify' permission — click Sign Out and Sign In once to enable pushing Liked Songs.";
         let valid_adds: Vec<String> = add_uris
             .into_iter()
             .filter(|u| u.starts_with("spotify:track:"))
@@ -304,8 +314,13 @@ impl SpotifyApi {
             let mut url = url::Url::parse(&format!("{API_BASE}/me/library"))
                 .map_err(|e| format!("Invalid library URL: {e}"))?;
             url.query_pairs_mut().append_pair("uris", &joined);
-            self.send_empty_request(reqwest::Method::PUT, url.as_str(), client_id)
-                .await?;
+            self.send_empty_request(
+                reqwest::Method::PUT,
+                url.as_str(),
+                client_id,
+                Some(LIKED_SCOPE_HINT),
+            )
+            .await?;
         }
 
         for chunk in valid_removes.chunks(40) {
@@ -313,8 +328,13 @@ impl SpotifyApi {
             let mut url = url::Url::parse(&format!("{API_BASE}/me/library"))
                 .map_err(|e| format!("Invalid library URL: {e}"))?;
             url.query_pairs_mut().append_pair("uris", &joined);
-            self.send_empty_request(reqwest::Method::DELETE, url.as_str(), client_id)
-                .await?;
+            self.send_empty_request(
+                reqwest::Method::DELETE,
+                url.as_str(),
+                client_id,
+                Some(LIKED_SCOPE_HINT),
+            )
+            .await?;
         }
 
         // Pull fresh Liked Songs from Spotify so local cache reflects server truth
@@ -358,7 +378,15 @@ impl SpotifyApi {
             "position_ms": position_ms,
         });
 
-        self.put_json(url.as_str(), &payload, client_id).await
+        self.send_json_request(
+            reqwest::Method::PUT,
+            url.as_str(),
+            &payload,
+            client_id,
+            None,
+        )
+        .await?;
+        Ok(())
     }
 
     /// Reads the current Spotify Connect playback state (used when audio is playing on another device like your phone).
@@ -366,61 +394,43 @@ impl SpotifyApi {
         &self,
         client_id: &str,
     ) -> Result<Option<RemotePlaybackState>, String> {
-        let mut refreshed_once = false;
-        let mut retries_429 = 0u8;
+        let resp = self
+            .send_authed_raw(
+                reqwest::Method::GET,
+                &format!("{API_BASE}/me/player"),
+                None,
+                client_id,
+                2,
+                15,
+                None,
+            )
+            .await?;
 
-        loop {
-            let token = self.auth.get_valid_access_token(client_id).await?;
-            let resp = self
-                .http
-                .get(format!("{API_BASE}/me/player"))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|e| format!("Network error calling Spotify API: {e}"))?;
-
-            match resp.status() {
-                StatusCode::NO_CONTENT => return Ok(None),
-                StatusCode::OK => {
-                    let raw = resp
-                        .json::<RawPlaybackState>()
-                        .await
-                        .map_err(|e| format!("Failed decoding playback state: {e}"))?;
-                    let device = raw.device;
-                    let track = raw.item.and_then(|t| t.into_track_item(None));
-                    return Ok(Some(RemotePlaybackState {
-                        is_playing: raw.is_playing.unwrap_or(false),
-                        progress_ms: raw.progress_ms.unwrap_or(0),
-                        device_id: device.as_ref().and_then(|d| d.id.clone()),
-                        device_name: device
-                            .as_ref()
-                            .and_then(|d| d.name.clone())
-                            .unwrap_or_else(|| "Another Device".to_string()),
-                        device_type: device
-                            .as_ref()
-                            .and_then(|d| d.device_type.clone())
-                            .unwrap_or_else(|| "Device".to_string()),
-                        volume_percent: device.and_then(|d| d.volume_percent),
-                        track,
-                    }));
-                }
-                StatusCode::UNAUTHORIZED if !refreshed_once => {
-                    refreshed_once = true;
-                    self.auth.refresh_access_token(client_id).await?;
-                    continue;
-                }
-                StatusCode::TOO_MANY_REQUESTS if retries_429 < 2 => {
-                    retries_429 += 1;
-                    let wait_secs = parse_retry_after(resp.headers()).unwrap_or(3).min(15);
-                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-                    continue;
-                }
-                status => {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(format!("Spotify player state error {status}: {body}"));
-                }
-            }
+        if resp.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
         }
+
+        let raw = resp
+            .json::<RawPlaybackState>()
+            .await
+            .map_err(|e| format!("Failed decoding playback state: {e}"))?;
+        let device = raw.device;
+        let track = raw.item.and_then(|t| t.into_track_item(None));
+        Ok(Some(RemotePlaybackState {
+            is_playing: raw.is_playing.unwrap_or(false),
+            progress_ms: raw.progress_ms.unwrap_or(0),
+            device_id: device.as_ref().and_then(|d| d.id.clone()),
+            device_name: device
+                .as_ref()
+                .and_then(|d| d.name.clone())
+                .unwrap_or_else(|| "Another Device".to_string()),
+            device_type: device
+                .as_ref()
+                .and_then(|d| d.device_type.clone())
+                .unwrap_or_else(|| "Device".to_string()),
+            volume_percent: device.and_then(|d| d.volume_percent),
+            track,
+        }))
     }
 
     /// Sends a Spotify Connect remote playback command (`play`, `pause`, `next`, `previous`, `seek`, `volume`)
@@ -475,8 +485,320 @@ impl SpotifyApi {
             url.query_pairs_mut().append_pair("device_id", dev);
         }
 
-        self.send_empty_request(method, url.as_str(), client_id)
+        self.send_empty_request(
+            method,
+            url.as_str(),
+            client_id,
+            Some("Sign out and sign back in once to enable playback controls."),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Executes POST / PUT / DELETE with a JSON body and returns the response text on success.
+    async fn send_json_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: &serde_json::Value,
+        client_id: &str,
+        scope_hint: Option<&str>,
+    ) -> Result<String, ApiError> {
+        let resp = self
+            .send_authed_raw(method, url, Some(body), client_id, 3, 30, scope_hint)
+            .await?;
+        Ok(resp.text().await.unwrap_or_default())
+    }
+
+    fn delete_cache_file(&self, name: &str) {
+        let path = self.paths.cache_dir.join(name);
+        let _ = fs::remove_file(path);
+    }
+
+    /// Appends a track URI to the user's active Spotify playback queue.
+    pub async fn add_to_queue(
+        &self,
+        client_id: &str,
+        track_uri: &str,
+        device_id: Option<&str>,
+    ) -> Result<(), String> {
+        let mut url = url::Url::parse(&format!("{API_BASE}/me/player/queue"))
+            .map_err(|e| format!("Invalid queue URL: {e}"))?;
+        url.query_pairs_mut().append_pair("uri", track_uri);
+        if let Some(dev) = device_id.filter(|d| !d.trim().is_empty()) {
+            url.query_pairs_mut().append_pair("device_id", dev);
+        }
+        self.send_empty_request(
+            reqwest::Method::POST,
+            url.as_str(),
+            client_id,
+            Some("Sign out and sign back in once to enable queue controls."),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Creates a new Spotify playlist for the signed-in user.
+    pub async fn create_playlist(
+        &self,
+        client_id: &str,
+        name: &str,
+        description: Option<&str>,
+        is_public: bool,
+    ) -> Result<PlaylistSummary, String> {
+        const PLAYLIST_SCOPE_HINT: &str =
+            "Sign out and sign back in once to enable playlist editing permissions.";
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err("Playlist name cannot be empty.".to_string());
+        }
+        let payload = serde_json::json!({
+            "name": clean_name,
+            "description": description.unwrap_or("").trim(),
+            "public": is_public,
+        });
+
+        let text = match self
+            .send_json_request(
+                reqwest::Method::POST,
+                &format!("{API_BASE}/me/playlists"),
+                &payload,
+                client_id,
+                Some(PLAYLIST_SCOPE_HINT),
+            )
             .await
+        {
+            Ok(t) => t,
+            Err(e) if e.has_status(&[StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED]) => {
+                let user = match self.get_cached_user() {
+                    Some(u) => u,
+                    None => self.get_current_user(client_id).await?,
+                };
+                self.send_json_request(
+                    reqwest::Method::POST,
+                    &format!("{API_BASE}/users/{}/playlists", user.id),
+                    &payload,
+                    client_id,
+                    Some(PLAYLIST_SCOPE_HINT),
+                )
+                .await?
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        self.delete_cache_file("playlists.json");
+
+        let raw: RawPlaylist = serde_json::from_str(&text)
+            .map_err(|e| format!("Failed parsing created playlist: {e}"))?;
+        let mut summary = raw.into_summary();
+        if let Some(user) = self.get_cached_user() {
+            if !user.display_name.trim().is_empty()
+                && (summary.owner_id.as_deref() == Some(user.id.as_str())
+                    || summary.owner_name == user.id)
+            {
+                summary.owner_name = user.display_name;
+            }
+            if summary.owner_id.is_none() {
+                summary.owner_id = Some(user.id);
+            }
+        }
+        Ok(summary)
+    }
+
+    /// Renames (and optionally updates description of) a playlist owned by the user.
+    pub async fn rename_playlist(
+        &self,
+        client_id: &str,
+        playlist_id: &str,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<(), String> {
+        const PLAYLIST_SCOPE_HINT: &str =
+            "Sign out and sign back in once to enable playlist editing permissions.";
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err("Playlist name cannot be empty.".to_string());
+        }
+        let clean_desc = description.map(|d| d.trim()).filter(|d| !d.is_empty());
+        let mut obj = serde_json::Map::new();
+        obj.insert("name".to_string(), serde_json::Value::String(clean_name.to_string()));
+        if let Some(desc) = clean_desc {
+            obj.insert(
+                "description".to_string(),
+                serde_json::Value::String(desc.to_string()),
+            );
+        }
+        let url = format!("{API_BASE}/playlists/{playlist_id}");
+        match self
+            .send_json_request(
+                reqwest::Method::PUT,
+                &url,
+                &serde_json::Value::Object(obj),
+                client_id,
+                Some(PLAYLIST_SCOPE_HINT),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if clean_desc.is_some() && e.has_status(&[StatusCode::BAD_REQUEST]) => {
+                // Retry with name only if Spotify rejects description field
+                let fallback = serde_json::json!({ "name": clean_name });
+                self.send_json_request(
+                    reqwest::Method::PUT,
+                    &url,
+                    &fallback,
+                    client_id,
+                    Some(PLAYLIST_SCOPE_HINT),
+                )
+                .await?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        self.delete_cache_file("playlists.json");
+        Ok(())
+    }
+
+    /// Deletes (unfollows) a playlist from the signed-in user's Spotify library.
+    pub async fn delete_playlist(&self, client_id: &str, playlist_id: &str) -> Result<(), String> {
+        const PLAYLIST_SCOPE_HINT: &str =
+            "Sign out and sign back in once to enable playlist editing permissions.";
+        let mut lib_url = url::Url::parse(&format!("{API_BASE}/me/library"))
+            .map_err(|e| format!("Invalid library URL: {e}"))?;
+        lib_url
+            .query_pairs_mut()
+            .append_pair("uris", &format!("spotify:playlist:{playlist_id}"));
+
+        let primary = self
+            .send_empty_request(
+                reqwest::Method::DELETE,
+                lib_url.as_str(),
+                client_id,
+                Some(PLAYLIST_SCOPE_HINT),
+            )
+            .await;
+
+        match primary {
+            Ok(()) => {}
+            Err(e)
+                if e.has_status(&[
+                    StatusCode::BAD_REQUEST,
+                    StatusCode::NOT_FOUND,
+                    StatusCode::METHOD_NOT_ALLOWED,
+                ]) =>
+            {
+                let fallback_url = format!("{API_BASE}/playlists/{playlist_id}/followers");
+                self.send_empty_request(
+                    reqwest::Method::DELETE,
+                    &fallback_url,
+                    client_id,
+                    Some(PLAYLIST_SCOPE_HINT),
+                )
+                .await?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+
+        self.delete_cache_file(&format!("playlist_{}.json", sanitize_filename(playlist_id)));
+        self.delete_cache_file("playlists.json");
+        Ok(())
+    }
+
+    /// Adds one or more track URIs to a playlist (2026 `/items` endpoint with `/tracks` fallback).
+    pub async fn add_tracks_to_playlist(
+        &self,
+        client_id: &str,
+        playlist_id: &str,
+        uris: &[String],
+    ) -> Result<(), String> {
+        const PLAYLIST_SCOPE_HINT: &str =
+            "Sign out and sign back in once to enable playlist editing permissions.";
+        if uris.is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::json!({ "uris": uris });
+        let primary = self
+            .send_json_request(
+                reqwest::Method::POST,
+                &format!("{API_BASE}/playlists/{playlist_id}/items"),
+                &payload,
+                client_id,
+                Some(PLAYLIST_SCOPE_HINT),
+            )
+            .await;
+
+        match primary {
+            Ok(_) => {}
+            Err(e) if e.has_status(&[StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED]) => {
+                self.send_json_request(
+                    reqwest::Method::POST,
+                    &format!("{API_BASE}/playlists/{playlist_id}/tracks"),
+                    &payload,
+                    client_id,
+                    Some(PLAYLIST_SCOPE_HINT),
+                )
+                .await?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+
+        self.delete_cache_file(&format!("playlist_{}.json", sanitize_filename(playlist_id)));
+        self.delete_cache_file("playlists.json");
+        Ok(())
+    }
+
+    /// Removes one or more track URIs from a playlist (2026 `/items` endpoint with `/tracks` fallback).
+    pub async fn remove_tracks_from_playlist(
+        &self,
+        client_id: &str,
+        playlist_id: &str,
+        uris: &[String],
+    ) -> Result<(), String> {
+        const PLAYLIST_SCOPE_HINT: &str =
+            "Sign out and sign back in once to enable playlist editing permissions.";
+        if uris.is_empty() {
+            return Ok(());
+        }
+        let items_vec: Vec<serde_json::Value> = uris
+            .iter()
+            .map(|u| serde_json::json!({ "uri": u }))
+            .collect();
+        let items_payload = serde_json::json!({ "items": items_vec });
+
+        let primary = self
+            .send_json_request(
+                reqwest::Method::DELETE,
+                &format!("{API_BASE}/playlists/{playlist_id}/items"),
+                &items_payload,
+                client_id,
+                Some(PLAYLIST_SCOPE_HINT),
+            )
+            .await;
+
+        match primary {
+            Ok(_) => {}
+            Err(e)
+                if e.has_status(&[
+                    StatusCode::BAD_REQUEST,
+                    StatusCode::NOT_FOUND,
+                    StatusCode::METHOD_NOT_ALLOWED,
+                ]) =>
+            {
+                let tracks_payload = serde_json::json!({ "tracks": items_vec });
+                self.send_json_request(
+                    reqwest::Method::DELETE,
+                    &format!("{API_BASE}/playlists/{playlist_id}/tracks"),
+                    &tracks_payload,
+                    client_id,
+                    Some(PLAYLIST_SCOPE_HINT),
+                )
+                .await?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+
+        self.delete_cache_file(&format!("playlist_{}.json", sanitize_filename(playlist_id)));
+        self.delete_cache_file("playlists.json");
+        Ok(())
     }
 
     /// Transfers active Spotify Connect playback to this Eurydice device.
@@ -490,8 +812,15 @@ impl SpotifyApi {
             "device_ids": [device_id],
             "play": play,
         });
-        self.put_json(&format!("{API_BASE}/me/player"), &payload, client_id)
-            .await
+        self.send_json_request(
+            reqwest::Method::PUT,
+            &format!("{API_BASE}/me/player"),
+            &payload,
+            client_id,
+            None,
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn get_current_user(&self, client_id: &str) -> Result<UserProfile, String> {
@@ -594,10 +923,21 @@ impl SpotifyApi {
         let mut playlists = Vec::new();
         let mut next_url = Some(format!("{API_BASE}/me/playlists?limit=50"));
 
+        let cached_user = self.get_cached_user();
         while let Some(url) = next_url {
             let page: RawPage<RawPlaylist> = self.get_json(&url, client_id).await?;
             for item in page.items.into_iter().flatten() {
-                playlists.push(item.into_summary());
+                let mut summary = item.into_summary();
+                if let Some(ref user) = cached_user {
+                    if !user.display_name.trim().is_empty()
+                        && (summary.owner_name == user.id
+                            || (summary.owner_id.as_deref() == Some(user.id.as_str())
+                                && summary.owner_name.trim().is_empty()))
+                    {
+                        summary.owner_name = user.display_name.clone();
+                    }
+                }
+                playlists.push(summary);
             }
             next_url = page.next;
         }
@@ -627,10 +967,14 @@ impl SpotifyApi {
         let fallback_url = format!("{API_BASE}/playlists/{playlist_id}/tracks?limit=100");
 
         let first_page: RawPage<RawPlaylistTrackEntry> =
-            match self.get_json(&primary_url, client_id).await {
+            match self.get_json_raw(&primary_url, client_id).await {
                 Ok(page) => page,
-                Err(err) if err.contains("404") => self.get_json(&fallback_url, client_id).await?,
-                Err(err) => return Err(err),
+                Err(err)
+                    if err.has_status(&[StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED]) =>
+                {
+                    self.get_json(&fallback_url, client_id).await?
+                }
+                Err(err) => return Err(err.into()),
             };
 
         let mut tracks = Vec::new();
@@ -839,23 +1183,30 @@ impl SpotifyApi {
         artist_id: &str,
         artist_name: &str,
     ) -> Vec<TrackItem> {
-        // 1. Try Spotify's native /artists/{id}/top-tracks?market=from_token first
+        // 1. Try Spotify's native /artists/{id}/top-tracks?market=from_token first;
+        //    short-circuit immediately on 403/404 so personal-tier apps don't fire a second failing call.
         for endpoint in [
             format!("{API_BASE}/artists/{artist_id}/top-tracks?market=from_token"),
             format!("{API_BASE}/artists/{artist_id}/top-tracks"),
         ] {
-            if let Ok(raw) = self.get_json::<RawTopTracksResponse>(&endpoint, client_id).await {
-                let mut seen = std::collections::HashSet::new();
-                let tracks: Vec<TrackItem> = raw
-                    .tracks
-                    .into_iter()
-                    .filter_map(|t| t.into_track_item(None))
-                    .filter(|t| seen.insert(t.uri.clone()))
-                    .take(10)
-                    .collect();
-                if !tracks.is_empty() {
-                    return tracks;
+            match self.get_json_raw::<RawTopTracksResponse>(&endpoint, client_id).await {
+                Ok(raw) => {
+                    let mut seen = std::collections::HashSet::new();
+                    let tracks: Vec<TrackItem> = raw
+                        .tracks
+                        .into_iter()
+                        .filter_map(|t| t.into_track_item(None))
+                        .filter(|t| seen.insert(t.uri.clone()))
+                        .take(10)
+                        .collect();
+                    if !tracks.is_empty() {
+                        return tracks;
+                    }
                 }
+                Err(err) if err.has_status(&[StatusCode::FORBIDDEN, StatusCode::NOT_FOUND]) => {
+                    break;
+                }
+                Err(_) => {}
             }
         }
 
@@ -1034,6 +1385,7 @@ impl SpotifyApi {
         };
 
         let mut tracks = Vec::new();
+        let mut next_url: Option<String> = None;
         if let Some(page) = raw.tracks {
             for t in page.items.into_iter().flatten() {
                 if let Some(mut item) = t.into_track_item(None) {
@@ -1045,6 +1397,23 @@ impl SpotifyApi {
                     tracks.push(item);
                 }
             }
+            next_url = page.next;
+        }
+
+        // Paginate albums with > 50 tracks (e.g., deluxe editions & soundtracks)
+        while let Some(url) = next_url {
+            let page: RawPage<RawTrack> = self.get_json(&url, client_id).await?;
+            for t in page.items.into_iter().flatten() {
+                if let Some(mut item) = t.into_track_item(None) {
+                    item.album_name = album.name.clone();
+                    item.album_id = Some(album.id.clone());
+                    item.album_art_url = album_art.clone();
+                    item.album_thumb_url = album_thumb.clone();
+                    item.release_date = album.release_date.clone();
+                    tracks.push(item);
+                }
+            }
+            next_url = page.next;
         }
 
         let detail = AlbumDetail { album, tracks };
@@ -1069,7 +1438,12 @@ impl SpotifyApi {
     pub fn clear_cache(&self) -> Result<(), String> {
         if let Ok(entries) = fs::read_dir(&self.paths.cache_dir) {
             for entry in entries.flatten() {
-                let _ = fs::remove_file(entry.path());
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
             }
         }
         Ok(())
@@ -1167,9 +1541,14 @@ struct RawPlaylist {
 
 impl RawPlaylist {
     fn into_summary(self) -> PlaylistSummary {
+        let owner_id = self.owner.as_ref().and_then(|o| o.id.clone());
         let owner_name = self
             .owner
-            .and_then(|o| o.display_name.or(o.id))
+            .and_then(|o| {
+                o.display_name
+                    .filter(|s| !s.trim().is_empty())
+                    .or(o.id)
+            })
             .unwrap_or_else(|| "Spotify".to_string());
         let (image_url, thumb_url) = match self.images {
             Some(imgs) if !imgs.is_empty() => {
@@ -1184,6 +1563,7 @@ impl RawPlaylist {
             name: self.name,
             description: self.description.unwrap_or_default(),
             owner_name,
+            owner_id,
             track_count: self.tracks.map(|t| t.total).unwrap_or(0),
             image_url,
             thumb_url,

@@ -984,7 +984,7 @@ export function createDemoBackend() {
     id: 'eurydice_demo_guest',
     display_name: 'Guest Listener',
     product: 'Demo Synth Mode',
-    image_url: null,
+    avatar_url: null,
   };
 
   function getTrackByUri(uri) {
@@ -1065,13 +1065,18 @@ export function createDemoBackend() {
             a.artists.some((ar) => ar.toLowerCase().includes(q))
         );
         const page = matchTracks.slice(offset, offset + 10);
+        const albumPage = matchAlbums.slice(offset, offset + 10);
+        const artistPage = matchArtists.slice(offset, offset + 10);
         return {
           tracks: page.map((t) => ({ ...t })),
-          artists: matchArtists.map((a) => ({ ...a })),
-          albums: matchAlbums.map((a) => ({ ...a })),
+          artists: artistPage.map((a) => ({ ...a })),
+          albums: albumPage.map((a) => ({ ...a })),
           offset,
           limit: 10,
-          has_more: offset + 10 < matchTracks.length,
+          has_more:
+            offset + 10 < matchTracks.length ||
+            offset + 10 < matchAlbums.length ||
+            offset + 10 < matchArtists.length,
         };
       }
 
@@ -1098,6 +1103,83 @@ export function createDemoBackend() {
           matched_artist: artist,
           source: 'demo',
         };
+      }
+
+      case 'add_to_queue':
+        return null;
+
+      case 'create_playlist': {
+        const name = String(args.name || '').trim() || 'New Demo Playlist';
+        const id = `dp_user_${Date.now()}`;
+        const created = {
+          id,
+          name,
+          description: String(args.description || '').trim(),
+          owner_name: demoUser.display_name,
+          owner_id: demoUser.id,
+          track_count: 0,
+          image_url: null,
+          thumb_url: null,
+          uri: `spotify:playlist:${id}`,
+          snapshot_id: 'demo-1',
+          is_mirrored_mix: false,
+          source_uri: null,
+          last_synced_at: null,
+        };
+        playlists.push(created);
+        playlistTracksMap.set(id, []);
+        return { ...created };
+      }
+
+      case 'rename_playlist': {
+        const pl = playlists.find((p) => p.id === args.playlistId);
+        if (pl && args.name) {
+          pl.name = String(args.name).trim();
+          if (args.description !== undefined && args.description !== null) {
+            pl.description = String(args.description).trim();
+          }
+        }
+        return null;
+      }
+
+      case 'delete_playlist': {
+        const idx = playlists.findIndex((p) => p.id === args.playlistId);
+        if (idx >= 0) playlists.splice(idx, 1);
+        playlistTracksMap.delete(args.playlistId);
+        return null;
+      }
+
+      case 'add_tracks_to_playlist': {
+        const pl = playlists.find((p) => p.id === args.playlistId);
+        if (pl && Array.isArray(args.uris)) {
+          const list = playlistTracksMap.get(pl.id) || [];
+          const existing = new Set(list.map((t) => t.uri));
+          for (const uri of args.uris) {
+            const track = trackByUri.get(String(uri));
+            if (track && !existing.has(track.uri)) {
+              list.push({ ...track });
+              existing.add(track.uri);
+            }
+          }
+          playlistTracksMap.set(pl.id, list);
+          pl.track_count = list.length;
+          if (!pl.image_url && list[0]?.album_art_url) {
+            pl.image_url = list[0].album_art_url;
+            pl.thumb_url = list[0].album_thumb_url || list[0].album_art_url;
+          }
+        }
+        return null;
+      }
+
+      case 'remove_tracks_from_playlist': {
+        const pl = playlists.find((p) => p.id === args.playlistId);
+        if (pl && Array.isArray(args.uris)) {
+          const rm = new Set(args.uris.map((u) => String(u)));
+          const next = (playlistTracksMap.get(pl.id) || []).filter((t) => !rm.has(t.uri));
+          playlistTracksMap.set(pl.id, next);
+          pl.track_count = next.length;
+        }
+        return null;
       }
 
       case 'get_remote_playback_state':

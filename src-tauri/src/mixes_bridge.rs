@@ -8,9 +8,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
 const BRIDGE_PORT: u16 = 43822;
 const EXTENSION_FILENAME: &str = "eurydice-mirror.js";
@@ -22,6 +24,24 @@ const EXTENSION_SOURCE: &str = include_str!("../../spicetify/eurydice-mirror.js"
 /// modal session (so we keep it warm for fast follow-up searches and auto-close it cleanly
 /// when the modal closes, while never killing Spotify if the user had it open beforehand).
 static BRIDGE_LAUNCHED_SPOTIFY: AtomicBool = AtomicBool::new(false);
+
+/// Serializes bridge sessions so concurrent Refresh Mixes / Artist Radio calls never collide
+/// on port 43822 or race on `BRIDGE_LAUNCHED_SPOTIFY`.
+static BRIDGE_SESSION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+#[cfg(windows)]
+fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn hidden_command(program: &str) -> Command {
+    Command::new(program)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MixMeta {
@@ -127,7 +147,7 @@ pub fn install_extension() -> Result<String, String> {
     let legacy_dest = ext_dir.join(LEGACY_EXTENSION_FILENAME);
     if legacy_dest.exists() {
         let _ = fs::remove_file(&legacy_dest);
-        let _ = Command::new("spicetify")
+        let _ = hidden_command("spicetify")
             .args(["config", "extensions", &format!("{LEGACY_EXTENSION_FILENAME}-")])
             .output();
     }
@@ -137,14 +157,14 @@ pub fn install_extension() -> Result<String, String> {
         .map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
 
     // Attempt to enable & apply via spicetify CLI if available on PATH
-    let config_out = Command::new("spicetify")
+    let config_out = hidden_command("spicetify")
         .args(["config", "extensions", EXTENSION_FILENAME])
         .output();
 
     match config_out {
         Ok(out) if out.status.success() => {
             // `-n` (--no-restart) applies the extension WITHOUT launching Spotify maximized!
-            let apply_out = Command::new("spicetify").args(["apply", "-n"]).output();
+            let apply_out = hidden_command("spicetify").args(["apply", "-n"]).output();
             match apply_out {
                 Ok(a) if a.status.success() => Ok(format!(
                     "Installed & enabled {} via Spicetify!",
@@ -152,6 +172,7 @@ pub fn install_extension() -> Result<String, String> {
                 )),
                 Ok(a) => {
                     let stderr = String::from_utf8_lossy(&a.stderr);
+                    log::warn!("`spicetify apply -n` exited non-zero: {}", stderr.trim());
                     Ok(format!(
                         "Copied extension to {}, but `spicetify apply -n` reported: {}.",
                         dest.display(),
@@ -352,7 +373,7 @@ pub async fn load_artist_radio(
 /// Cleanly closes minimized Spotify.exe ONLY if Eurydice launched it during a `keep_open` session.
 pub async fn close_bridge_spotify_if_launched() -> bool {
     if BRIDGE_LAUNCHED_SPOTIFY.swap(false, Ordering::SeqCst) {
-        if is_spotify_running() {
+        if is_spotify_running_async().await {
             close_spotify_cleanly().await;
             return true;
         }
@@ -363,6 +384,10 @@ pub async fn close_bridge_spotify_if_launched() -> bool {
 async fn run_bridge_session(
     params: BridgeSyncParams,
 ) -> Result<(DonePayload, u64, bool), String> {
+    let _bridge_guard = BRIDGE_SESSION_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .await;
     let started = Instant::now();
     let spotify_exe = find_spotify_exe().ok_or_else(|| {
         "Could not find official Spotify.exe (%APPDATA%\\Spotify\\Spotify.exe).".to_string()
@@ -377,7 +402,7 @@ async fn run_bridge_session(
     }
 
     // Check BEFORE updating extension whether the user already had Spotify open
-    let was_already_running = is_spotify_running();
+    let was_already_running = is_spotify_running_async().await;
 
     // Auto-sync the installed Spicetify extension whenever Eurydice's bundled version is updated
     if let Some(ext_dir) = find_spicetify_extensions_dir() {
@@ -387,9 +412,9 @@ async fn run_bridge_session(
             .unwrap_or(true);
         if needs_update {
             log::info!("Updating installed Spicetify extension to latest bundled version...");
-            let _ = install_extension();
+            let _ = tokio::task::spawn_blocking(install_extension).await;
             // Ensure no stray Spotify window was spawned by spicetify if it wasn't running before
-            if !was_already_running && is_spotify_running() {
+            if !was_already_running && is_spotify_running_async().await {
                 close_spotify_cleanly().await;
             }
         }
@@ -405,7 +430,10 @@ async fn run_bridge_session(
     })?;
 
     if !was_already_running {
-        launch_spotify_minimized(&spotify_exe)?;
+        let exe_clone = spotify_exe.clone();
+        tokio::task::spawn_blocking(move || launch_spotify_minimized(&exe_clone))
+            .await
+            .map_err(|e| format!("Failed spawning Spotify launcher: {e}"))??;
         BRIDGE_LAUNCHED_SPOTIFY.store(true, Ordering::SeqCst);
     }
 
@@ -456,14 +484,6 @@ async fn run_bridge_session(
 
 fn mix_meta_path() -> Option<PathBuf> {
     Some(dirs::data_local_dir()?.join("Eurydice").join("mix_meta.json"))
-}
-
-fn mix_covers_path() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("Eurydice").join("mix_covers.json"))
-}
-
-fn mix_counts_path() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("Eurydice").join("mix_counts.json"))
 }
 
 fn normalize_image_url_rust(raw: &str) -> Option<String> {
@@ -545,30 +565,6 @@ pub fn load_mix_meta() -> HashMap<String, MixMeta> {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             };
-        }
-    }
-
-    // Backward-compatible merge of earlier mix_covers.json & mix_counts.json
-    if let Some(legacy_covers) = mix_covers_path()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
-    {
-        for (k, v) in legacy_covers {
-            let entry = map.entry(normalize_mix_key(&k)).or_default();
-            if entry.cover_url.is_none() {
-                entry.cover_url = normalize_image_url_rust(&v);
-            }
-        }
-    }
-    if let Some(legacy_counts) = mix_counts_path()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<HashMap<String, u32>>(&s).ok())
-    {
-        for (k, v) in legacy_counts {
-            let entry = map.entry(normalize_mix_key(&k)).or_default();
-            if entry.track_count.is_none() && v > 0 {
-                entry.track_count = Some(v);
-            }
         }
     }
 
@@ -661,7 +657,7 @@ async fn serve_bridge(
     loop {
         let accept_fut = listener.accept();
         let (mut stream, _) = if was_already_running && !got_sync_ping {
-            // If Spotify was already open before our extension updated to v12.1 (polling),
+            // If Spotify was already open before our extension updated to polling,
             // fail fast in 6s with a clear message instead of hanging for 45s.
             match tokio::time::timeout(Duration::from_secs(6), accept_fut).await {
                 Ok(Ok(conn)) => conn,
@@ -832,17 +828,24 @@ fn find_spicetify_extensions_dir() -> Option<PathBuf> {
 }
 
 fn is_spotify_running() -> bool {
-    Command::new("tasklist")
+    hidden_command("tasklist")
         .args(["/FI", "IMAGENAME eq Spotify.exe", "/NH"])
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).contains("Spotify.exe"))
         .unwrap_or(false)
 }
 
+async fn is_spotify_running_async() -> bool {
+    tokio::task::spawn_blocking(is_spotify_running)
+        .await
+        .unwrap_or(false)
+}
+
 fn launch_spotify_minimized(exe: &PathBuf) -> Result<(), String> {
     let exe_str = exe.to_string_lossy().into_owned();
-    Command::new("cmd")
-        .args(["/C", "start", "", "/min", &exe_str, "--minimized"])
+    // `/belownormal` keeps official Spotify's Chromium boot from starving Eurydice's UI thread
+    hidden_command("cmd")
+        .args(["/C", "start", "", "/min", "/belownormal", &exe_str, "--minimized"])
         .spawn()
         .map_err(|e| format!("Failed launching Spotify.exe minimized: {e}"))?;
     Ok(())
@@ -850,14 +853,20 @@ fn launch_spotify_minimized(exe: &PathBuf) -> Result<(), String> {
 
 async fn close_spotify_cleanly() {
     // Graceful close first (WM_CLOSE)
-    let _ = Command::new("taskkill")
-        .args(["/IM", "Spotify.exe"])
-        .output();
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    if is_spotify_running() {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/IM", "Spotify.exe"])
+    let _ = tokio::task::spawn_blocking(|| {
+        let _ = hidden_command("taskkill")
+            .args(["/IM", "Spotify.exe"])
             .output();
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    if is_spotify_running_async().await {
+        let _ = tokio::task::spawn_blocking(|| {
+            let _ = hidden_command("taskkill")
+                .args(["/F", "/IM", "Spotify.exe"])
+                .output();
+        })
+        .await;
     }
 }
 
