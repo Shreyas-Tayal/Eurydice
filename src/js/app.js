@@ -1782,33 +1782,31 @@ function renderMoodsPage() {
     </div>
   `;
 
-  if (!state.isDemoMode) {
-    const actions = document.createElement('div');
-    actions.className = 'home-header-actions';
+  const actions = document.createElement('div');
+  actions.className = 'home-header-actions';
 
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn btn-primary';
-    addBtn.textContent = '+ Add Mood / Mix';
-    addBtn.disabled = state.isRefreshingMixes;
-    addBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openAddMixModal();
-    });
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'btn btn-primary';
+  addBtn.textContent = '+ Add Mood / Mix';
+  addBtn.disabled = state.isRefreshingMixes;
+  addBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openAddMixModal();
+  });
 
-    const checklistBtn = document.createElement('button');
-    checklistBtn.type = 'button';
-    checklistBtn.className = 'btn btn-ghost';
-    checklistBtn.textContent = '☑ Sync Checklist';
-    checklistBtn.disabled = state.isRefreshingMixes;
-    checklistBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openMixesModalAndCheck();
-    });
+  const checklistBtn = document.createElement('button');
+  checklistBtn.type = 'button';
+  checklistBtn.className = 'btn btn-ghost';
+  checklistBtn.textContent = '☑ Sync Checklist';
+  checklistBtn.disabled = state.isRefreshingMixes;
+  checklistBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMixesModalAndCheck();
+  });
 
-    actions.append(addBtn, checklistBtn);
-    header.appendChild(actions);
-  }
+  actions.append(addBtn, checklistBtn);
+  header.appendChild(actions);
   frag.appendChild(header);
 
   const controls = document.createElement('div');
@@ -1920,62 +1918,55 @@ function renderHomePage() {
   const headerActions = document.createElement('div');
   headerActions.className = 'home-header-actions';
 
-  if (state.isDemoMode) {
-    if (!IS_TAURI) {
-      const dlBtn = document.createElement('button');
-      dlBtn.type = 'button';
-      dlBtn.className = 'btn btn-ghost';
-      dlBtn.textContent = 'Windows App (.exe) ↗';
-      dlBtn.addEventListener('click', () => window.open(RELEASES_URL, '_blank', 'noopener,noreferrer'));
-      headerActions.appendChild(dlBtn);
-    }
-    const signInBtn = document.createElement('button');
-    signInBtn.type = 'button';
-    signInBtn.className = 'btn btn-primary';
-    signInBtn.textContent = 'Sign in with Spotify';
-    signInBtn.addEventListener('click', exitDemoMode);
-    headerActions.appendChild(signInBtn);
-  } else if (!IS_TAURI) {
+  const addMixBtn = document.createElement('button');
+  addMixBtn.type = 'button';
+  addMixBtn.className = 'btn btn-ghost';
+  addMixBtn.textContent = '+ Add Mood / Mix';
+  addMixBtn.disabled = state.isRefreshingMixes;
+  addMixBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openAddMixModal();
+  });
+
+  const checklistBtn = document.createElement('button');
+  checklistBtn.type = 'button';
+  checklistBtn.className = 'btn btn-ghost';
+  checklistBtn.textContent = '☑ Sync Checklist';
+  checklistBtn.disabled = state.isRefreshingMixes;
+  checklistBtn.dataset.tooltip = 'Pick specific mixes or mood playlists to sync';
+  checklistBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMixesModalAndCheck();
+  });
+
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.className = 'btn btn-secondary';
+  refreshBtn.textContent = state.isRefreshingMixes ? 'Refreshing...' : '✦ Refresh Mixes';
+  refreshBtn.disabled = state.isRefreshingMixes;
+  refreshBtn.dataset.tooltip = 'Refresh Daylist, Discover Weekly & Daily Mix 1–6';
+  refreshBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    handleRefreshMixesClick();
+  });
+
+  headerActions.append(addMixBtn, checklistBtn, refreshBtn);
+
+  if (!IS_TAURI) {
     const dlBtn = document.createElement('button');
     dlBtn.type = 'button';
     dlBtn.className = 'btn btn-ghost';
     dlBtn.textContent = 'Windows App (.exe) ↗';
     dlBtn.addEventListener('click', () => window.open(RELEASES_URL, '_blank', 'noopener,noreferrer'));
     headerActions.appendChild(dlBtn);
-  } else {
-    const addMixBtn = document.createElement('button');
-    addMixBtn.type = 'button';
-    addMixBtn.className = 'btn btn-ghost';
-    addMixBtn.textContent = '+ Add Mood / Mix';
-    addMixBtn.disabled = state.isRefreshingMixes;
-    addMixBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openAddMixModal();
-    });
-
-    const checklistBtn = document.createElement('button');
-    checklistBtn.type = 'button';
-    checklistBtn.className = 'btn btn-ghost';
-    checklistBtn.textContent = '☑ Sync Checklist';
-    checklistBtn.disabled = state.isRefreshingMixes;
-    checklistBtn.dataset.tooltip = 'Pick specific mixes or mood playlists to sync';
-    checklistBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openMixesModalAndCheck();
-    });
-
-    const refreshBtn = document.createElement('button');
-    refreshBtn.type = 'button';
-    refreshBtn.className = 'btn btn-secondary';
-    refreshBtn.textContent = state.isRefreshingMixes ? 'Refreshing...' : '✦ Refresh Mixes';
-    refreshBtn.disabled = state.isRefreshingMixes;
-    refreshBtn.dataset.tooltip = 'Refresh Daylist, Discover Weekly & Daily Mix 1–6';
-    refreshBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      handleRefreshMixesClick();
-    });
-
-    headerActions.append(addMixBtn, checklistBtn, refreshBtn);
+  }
+  if (state.isDemoMode) {
+    const signInBtn = document.createElement('button');
+    signInBtn.type = 'button';
+    signInBtn.className = 'btn btn-primary';
+    signInBtn.textContent = 'Sign in with Spotify';
+    signInBtn.addEventListener('click', exitDemoMode);
+    headerActions.appendChild(signInBtn);
   }
   header.appendChild(headerActions);
   frag.appendChild(header);
@@ -2008,7 +1999,7 @@ function renderHomePage() {
   }
 
   // Section 1: Made For You (Daylist, Discover Weekly, Release Radar, Daily Mixes)
-  if (coreAndDailyMixes.length === 0 && IS_TAURI && !state.dismissedMixesPromo) {
+  if (coreAndDailyMixes.length === 0 && !state.dismissedMixesPromo) {
     const mixHead = document.createElement('div');
     mixHead.className = 'home-section-head';
     mixHead.innerHTML = `<h2>Made For You</h2>`;
@@ -2064,10 +2055,25 @@ function renderHomePage() {
         'Mood & Spotify Playlists',
         moodAndOtherMirrors,
         'mood',
-        state.isDemoMode ? null : addMoreBtn,
+        addMoreBtn,
         openMoodsPage
       )
     );
+  } else if (!state.dismissedMixesPromo) {
+    const moodHead = document.createElement('div');
+    moodHead.className = 'home-section-head';
+    moodHead.innerHTML = `<h2>Mood &amp; Spotify Playlists</h2>`;
+    const addMoreBtn = document.createElement('button');
+    addMoreBtn.type = 'button';
+    addMoreBtn.className = 'btn btn-ghost btn-xs';
+    addMoreBtn.textContent = '+ Add Mood / Mix';
+    addMoreBtn.disabled = state.isRefreshingMixes;
+    addMoreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openAddMixModal();
+    });
+    moodHead.appendChild(addMoreBtn);
+    frag.appendChild(moodHead);
   }
 
   // Section 3: Your Playlists (horizontal carousel showing all personal playlists)
@@ -4367,7 +4373,7 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
     openRadioBtn.dataset.tooltip = 'Open synced Artist Radio playlist';
     openRadioBtn.addEventListener('click', () => selectPlaylist(existingRadioPl.id, false));
     actions.appendChild(openRadioBtn);
-  } else if (IS_TAURI && !state.isDemoMode) {
+  } else {
     const loadRadioBtn = document.createElement('button');
     loadRadioBtn.type = 'button';
     loadRadioBtn.className = 'btn btn-secondary';
@@ -4375,6 +4381,10 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
     loadRadioBtn.dataset.tooltip = "Fetches Spotify's artist radio (may take a few seconds)";
     loadRadioBtn.disabled = state.isRefreshingMixes;
     loadRadioBtn.addEventListener('click', async () => {
+      if (!IS_TAURI || state.isDemoMode) {
+        showDesktopOnlyToast('Artist Radio sync');
+        return;
+      }
       if (state.isRefreshingMixes) return;
       state.isRefreshingMixes = true;
       loadRadioBtn.disabled = true;
@@ -4895,9 +4905,17 @@ function selectChecklistPreset(preset) {
   renderMixesChecklist();
 }
 
+function showDesktopOnlyToast(feature = 'This feature') {
+  if (state.isDemoMode) {
+    showToast(`${feature} is not supported in Demo Mode — available in the Windows desktop app.`);
+  } else {
+    showToast(`${feature} is not supported in the web version — download the Windows app (.exe).`);
+  }
+}
+
 async function openMixesModalAndCheck() {
   if (!IS_TAURI || state.isDemoMode) {
-    showToast('Spicetify Mixes sync is available in the desktop app when signed in with Spotify');
+    showDesktopOnlyToast('Sync Checklist');
     return;
   }
   closeSettingsDrawer();
@@ -4995,7 +5013,7 @@ async function openMixesModalAndCheck() {
 
 async function handleRefreshMixesClick() {
   if (!IS_TAURI || state.isDemoMode) {
-    showToast('Spicetify Mixes sync is available in the desktop app when signed in with Spotify');
+    showDesktopOnlyToast('Refresh Mixes');
     return;
   }
   if (state.isRefreshingMixes) return;
@@ -5136,7 +5154,7 @@ async function executeSingleMixSync(playlistId, meta) {
 
 async function openAddMixModal() {
   if (!IS_TAURI || state.isDemoMode) {
-    showToast('Adding Spotify mood playlists is available in the desktop app when signed in with Spotify');
+    showDesktopOnlyToast('Adding Spotify mood mixes');
     return;
   }
   closeSettingsDrawer();
@@ -7766,7 +7784,11 @@ function renderMiniPillMeta() {
 }
 
 async function setMiniMode(enabled) {
-  if (!IS_TAURI || els.appShell.classList.contains('hidden')) return;
+  if (els.appShell.classList.contains('hidden')) return;
+  if (!IS_TAURI) {
+    if (enabled) showDesktopOnlyToast('Mini-Player Pill Mode');
+    return;
+  }
   const next = Boolean(enabled);
   if (next === state.isMiniMode) return;
 
@@ -8730,6 +8752,8 @@ function bindEvents() {
     if (liveToggle) liveToggle.checked = Boolean(state.liveWhenUnfocused);
     const idleTrimToggle = document.getElementById('toggle-idle-trim');
     if (idleTrimToggle) idleTrimToggle.checked = Boolean(state.idleTrimEnabled);
+    const gpuToggle = document.getElementById('toggle-gpu-enabled');
+    if (gpuToggle) gpuToggle.checked = IS_TAURI ? Boolean(state.gpuEnabled) : true;
     const qualitySelect = document.getElementById('select-cover-quality');
     if (qualitySelect) qualitySelect.value = state.coverQuality || 'high';
     if (!state.isDemoMode) {
@@ -8754,11 +8778,14 @@ function bindEvents() {
   });
 
   document.getElementById('toggle-live-unfocused')?.addEventListener('change', (e) => {
+    if (!IS_TAURI) {
+      e.target.checked = Boolean(state.liveWhenUnfocused);
+      showDesktopOnlyToast('Background focus throttling');
+      return;
+    }
     state.liveWhenUnfocused = Boolean(e.target.checked);
     localStorage.setItem('eurydice_live_unfocused', String(state.liveWhenUnfocused));
-    if (IS_TAURI) {
-      invoke('set_live_when_unfocused', { enabled: state.liveWhenUnfocused }).catch(() => {});
-    }
+    invoke('set_live_when_unfocused', { enabled: state.liveWhenUnfocused }).catch(() => {});
     handleVisibilityChange();
     showToast(
       state.liveWhenUnfocused
@@ -8768,6 +8795,11 @@ function bindEvents() {
   });
 
   document.getElementById('toggle-idle-trim')?.addEventListener('change', (e) => {
+    if (!IS_TAURI) {
+      e.target.checked = Boolean(state.idleTrimEnabled);
+      showDesktopOnlyToast('Idle RAM auto-trim');
+      return;
+    }
     state.idleTrimEnabled = Boolean(e.target.checked);
     localStorage.setItem('eurydice_idle_trim', String(state.idleTrimEnabled));
     if (state.idleTrimEnabled) {
@@ -8801,7 +8833,11 @@ function bindEvents() {
   });
 
   document.getElementById('toggle-gpu-enabled')?.addEventListener('change', async (e) => {
-    if (!IS_TAURI) return;
+    if (!IS_TAURI) {
+      e.target.checked = true;
+      showDesktopOnlyToast('Hardware acceleration toggle');
+      return;
+    }
     const enabled = Boolean(e.target.checked);
     try {
       await invoke('set_gpu_enabled', { enabled });
