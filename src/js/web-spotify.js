@@ -989,6 +989,14 @@ export function createWebSpotifyBackend() {
         return out;
       }
 
+      case 'open_external_url': {
+        const rawUrl = String(args.url || '').trim();
+        if (rawUrl.startsWith('https://') || rawUrl.startsWith('http://')) {
+          window.open(rawUrl, '_blank', 'noopener,noreferrer');
+        }
+        return null;
+      }
+
       case 'clear_cache':
         memCache.clear();
         return null;

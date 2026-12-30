@@ -1209,6 +1209,9 @@ function setupFramelessWindowControls() {
 async function init() {
   if (!IS_TAURI) {
     document.body.classList.add('is-web-preview', 'gpu-accelerated');
+    // Disable hidden desktop-only callback port inputs so HTML5 constraint validation never blocks web form submit
+    if (els.inputRedirectPort) els.inputRedirectPort.disabled = true;
+    if (els.modalRedirectPort) els.modalRedirectPort.disabled = true;
   }
   applyTheme(state.theme);
   applyColorMode(state.mode);
@@ -1300,7 +1303,9 @@ async function bootstrap() {
     }
     els.inputClientId.value = info.client_id || '';
     els.inputDeviceName.value = info.device_name || (IS_TAURI ? 'Eurydice' : 'Eurydice Web');
-    els.inputRedirectPort.value = info.redirect_port || 43821;
+    if (IS_TAURI) {
+      els.inputRedirectPort.value = info.redirect_port || 43821;
+    }
     els.setupRedirectUri.textContent = info.redirect_uri;
 
     applyPlaybackState({
@@ -8731,7 +8736,9 @@ function bindEvents() {
       const info = await invoke('get_bootstrap_state');
       els.modalClientId.value = info?.client_id || '';
       els.modalDeviceName.value = info?.device_name || (IS_TAURI ? 'Eurydice' : 'Eurydice Web');
-      els.modalRedirectPort.value = info?.redirect_port || 43821;
+      if (IS_TAURI) {
+        els.modalRedirectPort.value = info?.redirect_port || 43821;
+      }
       if (IS_TAURI && typeof info?.gpu_enabled === 'boolean') {
         if (state.gpuEnabledAtLaunch === null) state.gpuEnabledAtLaunch = info.gpu_enabled;
         state.gpuEnabled = info.gpu_enabled;
