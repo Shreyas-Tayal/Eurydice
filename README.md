@@ -2,7 +2,7 @@
 
 A lightweight, frameless native Windows desktop Spotify client built with **Rust + Tauri v2 + Windows WebView2** and **Spotify's official Web Playback SDK**.
 
-Designed to run alongside official Spotify Desktop at **~4× lower active RAM (~200 MB vs ~842 MB)** and **38.6 MB backgrounded Working Set** with **0% idle CPU** and zero bloat (no Canvas videos, podcasts, audiobooks, Jam/Blend, or AI DJ).
+Designed to run alongside official Spotify Desktop at **3×–12× lower active RAM** (**212.9 MB GPU / 51.9 MB Low-RAM** vs **631.0 MB** Spotify), **95.2 MB** in Floating Mini-Player Pill Mode, and **23.1 MB** minimized Working Set (**−96%**) with **0.00% idle CPU** and zero bloat (no Canvas videos, podcasts, audiobooks, Jam/Blend, or AI DJ).
 
 > **✦ [Launch Eurydice Web (Mac / Linux / Windows)](https://shreyas-tayal.github.io/Eurydice/)** — sign in with Spotify Premium (PKCE in Chrome/Firefox/Edge) **or** [**jump straight into the 1-Click Built-in Synth Demo**](https://shreyas-tayal.github.io/Eurydice/?demo=1) (zero login, zero download).
 
@@ -10,15 +10,18 @@ Designed to run alongside official Spotify Desktop at **~4× lower active RAM (~
 
 ## Memory & Performance Benchmarks
 
-Measured on Windows 11 across all processes (host + WebView2 / Chromium helpers) while signed in and streaming 256 kbps AAC:
+Measured side-by-side on Windows 11 (12 logical cores, settled idle) summing each app's full process tree (`eurydice.exe` + all child WebView2 processes vs. all `Spotify.exe` processes):
 
-| Metric | Official Spotify Desktop | **Eurydice** | Savings |
-| :--- | :---: | :---: | :---: |
-| **Active RAM (Private)** | ~842 MB (8+ Chromium processes) | **~200 MB** | **~76% less RAM** |
-| **Backgrounded / Minimized Working Set** | ~790+ MB | **38.6 MB** (10 processes total) | **95% reduction** |
-| **Idle CPU** | 1–4% | **0.00%** | Zero background polling |
-| **Standalone Release Binary** | ~250+ MB installed | **~10.2 MB** | Native Rust binary |
-| **Shuffle / Filter / Stage Likes** | Server round-trips | **< 1 ms** | Zero write API calls |
+| Mode / Metric | Official Spotify Desktop *(settled)* | **Eurydice (GPU ON)** | **Eurydice (GPU OFF)** | Savings vs. Spotify |
+| :--- | :---: | :---: | :---: | :---: |
+| **Full Window — Task Mgr RAM (Private WS)** | 631.0 MB | **212.9 MB** | **51.9 MB** | **−66% (GPU) / −92% (Low-RAM)** |
+| **Full Window — Total Working Set** | 1,047.7 MB | **335.3 MB** | **109.8 MB** | **−68% (GPU) / −90% (Low-RAM)** |
+| **Full Window — Private Commit** | 778.1 MB | **493.2 MB** | **271.3 MB** | **−37% (GPU) / −65% (Low-RAM)** |
+| **Floating Mini-Player Pill — Task Mgr RAM / CPU** | *(none)* | **95.2 MB · 0.00% CPU** | — | **−85% RAM · 0% CPU** |
+| **Minimized — Task Mgr RAM (Private WS)** | 616.4 MB | **23.1 MB** | **30.8 MB** | **−96% (~27× less RAM)** |
+| **Minimized — Settled Idle CPU** | 0.36% open / 0.05% min | **0.00%** | **0.00%** | **Zero idle CPU** |
+| **Standalone Release Binary** | ~250+ MB installed | **~10.2 MB** | **~10.2 MB** | Native Rust binary |
+| **Shuffle / Filter / Stage Likes** | Server round-trips | **< 1 ms** | **< 1 ms** | Zero write API calls |
 
 ---
 
@@ -30,32 +33,35 @@ Measured on Windows 11 across all processes (host + WebView2 / Chromium helpers)
 Grab the latest **`Eurydice_*_x64-setup.exe`** installer (or **`Eurydice-portable-x64.exe`**) from the [**Releases**](../../releases) page — no Rust, Node.js, or build tools required.
 
 ### 2. Try Immediately (No Spotify Account Needed)
-Click **✦ Preview Demo Mode (Built-in Synth Audio)** on the launch screen to explore the full UI offline with curated sample playlists, all 7 themes, `<1 ms` Fisher-Yates shuffle, sorting, collapsing banners, Liked Songs staging, taskbar hover controls, and a **built-in procedural Web Audio API synthesizer** that plays distinct ambient/lo-fi chord loops per track.
+Click **✦ Try Demo** on the launch screen to explore the full UI offline with curated sample playlists, Dark & Light modes across all 7 themes, `<1 ms` Fisher-Yates shuffle, sorting, synced lyrics, right-click playlist editing, and a **built-in procedural Web Audio API synthesizer** that plays distinct ambient/lo-fi chord loops per track.
 
 ### 3. Connect Your Free Spotify Developer App (Real 256 kbps AAC Streaming)
 Because Spotify's 2026 Developer Policy limits personal apps in Development Mode to 25 allowlisted accounts, Eurydice uses a quick **Bring-Your-Own Client ID** onboarding screen (saved locally in `%LOCALAPPDATA%\Eurydice\settings.json`, never uploaded anywhere):
 
-1. Launch **Eurydice** and click **Open ↗** to open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
-2. Click **Create app**, enable **Web API** and **Web Playback SDK**, and paste the exact **Redirect URI** using Eurydice's 1-click **Copy** button:
+1. Launch **Eurydice** and click **Open Spotify Dashboard ↗** to open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Click **Create app**, enter any name & description, and paste the exact **Redirect URI** using Eurydice's 1-click **Copy** button:
    ```
    http://127.0.0.1:43821/callback
    ```
    *(Spotify requires `127.0.0.1`, not `localhost`.)*
-3. Paste your **Client ID** into Eurydice and click **Sign in with Spotify (PKCE)**.
+3. Open your new app, paste its **Client ID** into Eurydice, and click **Sign in with Spotify**.
 
 ---
 
 ## Key Features
 
 - **Native 256 kbps AAC Streaming + Phone Remote Control:** Uses Windows Edge WebView2's built-in Widevine L3 DRM via the official Spotify Web Playback SDK — counts toward Spotify Wrapped, Recently Played, and stats.fm. Automatically detects when playback moves to your phone or another Spotify Connect device and lets you control it seamlessly (or pull audio back to PC in 1 click).
-- **Aggressive Background Hibernate (Win32 Working Set Trimmer):** Zero-dependency Win32 FFI (`CreateToolhelp32Snapshot` + `SetProcessWorkingSetSize`) paired with native Tauri focus/minimize events automatically unmounts off-screen UI DOM bitmaps and trims process working sets down to **~38.6 MB** whenever Eurydice is minimized or unfocused behind other apps — without interrupting audio.
-- **Native Windows 11 Polish:**
-  - Frameless window with floating translucent glass `— / □ / ×` controls, drag-to-snap, and double-click maximize.
+- **Floating Always-On-Top Mini-Player Pill (`P`):** Collapses Eurydice into a compact, translucent, resizable (`78×54` to `264×80`) always-on-top desktop capsule with blurred cover art, centered track title, Prev / Play-Pause / Next controls, a seekable hairline progress bar, Windows 11 Snap Layout suppression, instant taskbar-icon restore, and **0.00% CPU** (~95 MB RAM).
+- **Aggressive Background Hibernate + GPU Acceleration Toggle:** Zero-dependency Win32 FFI (`CreateToolhelp32Snapshot` + `SetProcessWorkingSetSize`) paired with native Tauri focus/minimize events unmounts off-screen UI DOM bitmaps and trims physical RAM down to **23.1 MB** whenever minimized — without interrupting audio. Toggle **Hardware acceleration (GPU)** in Settings to switch between silky GPU compositing and ultra-low **51.9 MB** active RAM.
+- **Dark & Light Mode + Unified Hologram Lighting & Movable Drawers:**
+  - **7 Accent Themes** (*Nocturnal Violet*, *Airy Teal*, *Hi-Fi Amber*, *Sky Blue*, *Coral Sunset*, *Monochrome Silver*, *Classic Emerald*) in both **Dark Mode** and frosted matte **Light Mode**, powered by a single continuous ambient light field and cover-art hologram radiating seamlessly across borderless floating panels (zero `backdrop-filter`).
+  - **Draggable, resizable, light-reactive drawers** for Settings, Sync Checklist, and Add Mood Playlists — move or resize them anywhere across Eurydice and watch their surfaces dynamically catch the live lamps (double-click header to re-dock).
   - Zero-dependency **Win32 COM `ITaskbarList3`** thumbnail hover controls (**Previous / Play-Pause / Next**) and live `<Song> — <Artist>` taskbar hover title even while minimized.
-  - **7 Warm Dark Accent Themes** (*Nocturnal Violet*, *Airy Teal*, *Hi-Fi Amber*, *Sky Blue*, *Coral Sunset*, *Monochrome Silver*, *Classic Emerald*), floating rounded panels, custom scrollbars, horizontal scrollable Home shelves, and collapsing cover-art playlist banners.
-- **Zero-Glitch Local Fisher-Yates Randomiser:** Randomises playlist order in memory (<1 ms, zero write API calls) with **lazy playback queue syncing** so randomising mid-song never stutters audio, plus 1-click **Restore Original Order**, separate non-destructive Playback Shuffle, multi-column sorting, and Compact/List views.
-- **Staged Liked Songs + Batched 2026 API Push:** Pulls your full Spotify Liked Songs library, stages likes/unlikes locally in <1 ms (persisted across restarts), batch-pushes in chunks of 40 via Spotify's 2026 `/v1/me/library` endpoints, and guards window close with a native **Push & Close** prompt if changes are pending.
-- **1-Click Algorithmic & Mood Mix Bridge *(Optional, requires Spicetify)*:** Spotify's personal-tier API blocks third-party apps from reading Spotify-owned mixes (`Daylist`, `Discover Weekly`, `Daily Mix 1–6`, Mood mixes). Eurydice includes a companion Spicetify extension (`spicetify/eurydice-mirror.js`) over a nonce-authenticated `127.0.0.1:43822` bridge using 100% native `PlaylistAPI`/`RootlistAPI` calls (zero `429` rate limits), complete with live dynamic Daylist titles, official cover art, organized Spotify folders, a Sync Checklist, and schedule-aware out-of-sync indicators.
+- **Synced Live Lyrics & Sleep Timer:** Time-coded lyrics via LRCLIB + `lyrics.ovh` fallback with local SHA-256 disk caching, click-any-line seeking, animated intro/break dots, per-track timing offset (`[` / `]`, persisted via LRU), and a built-in **Sleep Timer** (`15m`, `30m`, `45m`, `60m`, or *End of current track*).
+- **Playlist CRUD, Right-Click Context Menus & Queue:** Create, edit, and delete playlists, right-click any track anywhere for **Play Next**, **Add to Queue**, **Add to Playlist**, **Remove**, **Like/Unlike**, **Go to Artist / Album**, and **Copy Spotify Link**, plus live Up Next queue management.
+- **Unified Search Tabs, Upgraded Artist Pages & Power-User Navigation:** Instant switch-on-type live search with `All | Songs | Albums | Artists` tabs and smart best-match ordering; Artist pages with Popular tracks, Liked Songs by artist, New Release spotlight, tabbed Discography, and 1-click Artist Radio; unified Back/Forward history (**Mouse4/Mouse5** & `Alt+←/→`) and full keyboard shortcuts (`Space`, `Ctrl+K`, `Ctrl+F`, `P`, `L`, `Q`, `M`, `S`, `R`, `←/→`, `[ / ]`).
+- **Zero-Glitch Local Fisher-Yates Randomiser & Staged Liked Songs:** Randomises playlist order in memory (<1 ms, zero write API calls) with **lazy playback queue syncing** so randomising mid-song never stutters audio, 1-click **Restore Original Order**, DOM row pooling with Fast-Scroll Morph HUD, and staged Liked Songs with batched 2026 `/v1/me/library` pushes and a native **Push & Close** window guard.
+- **1-Click Algorithmic & Mood Mix Bridge *(Optional, requires Spicetify)*:** Companion Spicetify extension (`spicetify/eurydice-mirror.js`) over a nonce-authenticated `127.0.0.1:43822` bridge using 100% native `PlaylistAPI`/`RootlistAPI` calls (zero `429` rate limits) to mirror `Daylist`, `Discover Weekly`, `Daily Mix 1–6`, and interactive Mood searches with official cover art, organized folders, a Sync Checklist, and schedule-aware out-of-sync indicators.
 
 ---
 
@@ -90,6 +96,6 @@ npm run build
 Tag a version and push — `.github/workflows/release.yml` automatically runs `cargo test`, builds both the NSIS installer and portable `.exe`, and publishes them to GitHub Releases:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```

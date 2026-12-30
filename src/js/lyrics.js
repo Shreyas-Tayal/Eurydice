@@ -81,6 +81,8 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
   let lineEls = [];
   let activeIdx = -1;
   let isUnsynced = false;
+  let offsetMs = 0;
+  let lastPositionMs = 0;
   let programmaticScrollUntil = 0;
   let scrollCheckTimer = null;
 
@@ -276,8 +278,10 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
   }
 
   function updatePosition(positionMs, { forceScroll = false, smooth = true } = {}) {
+    lastPositionMs = positionMs || 0;
     if (syncedLines.length === 0) return;
-    const nextIdx = findActiveLineIndex(syncedLines, positionMs);
+    const adjustedPos = Math.max(0, lastPositionMs + offsetMs);
+    const nextIdx = findActiveLineIndex(syncedLines, adjustedPos);
 
     if (nextIdx === activeIdx && !forceScroll) {
       updateSyncButtonVisibility();
@@ -307,12 +311,28 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
     updateSyncButtonVisibility();
   }
 
+  function setOffsetMs(nextMs, { currentPosMs = null } = {}) {
+    offsetMs = Math.max(-15_000, Math.min(15_000, Math.round(Number(nextMs) || 0)));
+    if (syncedLines.length > 0) {
+      updatePosition(currentPosMs !== null ? currentPosMs : lastPositionMs, {
+        forceScroll: true,
+        smooth: true,
+      });
+    }
+  }
+
+  function getOffsetMs() {
+    return offsetMs;
+  }
+
   return {
     clear,
     renderEmpty,
     renderLoading,
     renderResult,
     updatePosition,
+    setOffsetMs,
+    getOffsetMs,
     hasSyncedLines: () => syncedLines.length > 0,
   };
 }

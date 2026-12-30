@@ -37,52 +37,26 @@
         </button>
       </div>
       <div class="auth-card">
-        <div class="auth-hero">
-          <div class="brand-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7" />
-              <line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="1.9" />
-              <line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="1.9" />
-              <line x1="15.3" y1="8.6" x2="15.3" y2="15.6" stroke-width="1.9" />
-            </svg>
-          </div>
-          <div>
-            <h1>Welcome to Eurydice</h1>
-            <p class="subtitle">Connect Spotify in 3 quick steps (~30 seconds), or explore the demo right away.</p>
-          </div>
-        </div>
-
-        <form id="setup-form" class="auth-steps-wrap">
-          <div class="auth-step-card">
-            <span class="auth-step-num">1</span>
-            <div class="auth-step-body">
-              <div class="auth-step-head">
-                <strong>Create a free Spotify app</strong>
-                <button id="btn-open-spotify-dashboard" class="btn btn-secondary btn-sm" type="button">
-                  Open Spotify Dashboard ↗
-                </button>
+        <form id="setup-form" class="auth-split">
+          <!-- Left Column: Hero, Sign In & Demo -->
+          <div class="auth-col-signin">
+            <div class="auth-hero">
+              <div class="brand-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7" />
+                  <line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="1.9" />
+                  <line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="1.9" />
+                  <line x1="15.3" y1="8.6" x2="15.3" y2="15.6" stroke-width="1.9" />
+                </svg>
               </div>
-              <p>Click <strong>Create app</strong>, pick any name, and tick <strong>Web API</strong> &amp; <strong>Web Playback SDK</strong>.</p>
-            </div>
-          </div>
-
-          <div class="auth-step-card">
-            <span class="auth-step-num">2</span>
-            <div class="auth-step-body">
-              <strong>Add this redirect link in Spotify</strong>
-              <p>Paste it into <strong>Redirect URIs</strong>, press <strong>Add</strong>, then <strong>Save</strong>:</p>
-              <div class="copy-row copy-row-pill">
-                <code id="setup-redirect-uri">http://127.0.0.1:43821/callback</code>
-                <button id="btn-copy-redirect" class="btn btn-secondary btn-sm" type="button">Copy Link</button>
+              <div>
+                <h1>Welcome to Eurydice</h1>
+                <p class="subtitle">Connect your Spotify account, or explore the demo right away.</p>
               </div>
             </div>
-          </div>
 
-          <div class="auth-step-card auth-step-card-primary">
-            <span class="auth-step-num">3</span>
-            <div class="auth-step-body">
-              <label for="input-client-id" class="auth-step-label">Paste your Client ID &amp; sign in</label>
-              <p>Open <strong>Settings</strong> inside your Spotify app and copy the <strong>Client ID</strong>:</p>
+            <div class="auth-signin-box">
+              <label for="input-client-id" class="auth-step-label">Spotify Client ID</label>
               <input
                 id="input-client-id"
                 type="text"
@@ -113,18 +87,55 @@
               </div>
               <p id="auth-status-text" class="auth-status"></p>
             </div>
+
+            <div class="auth-demo-box">
+              <div>
+                <strong>Just looking around?</strong>
+                <p>Explore offline with built-in synth music.</p>
+              </div>
+              <button id="btn-enter-demo" class="btn btn-secondary btn-demo-entry" type="button">
+                ✦ Try Demo
+              </button>
+            </div>
+          </div>
+
+          <!-- Right Column: Calm 3-Step First-Time Setup Guide -->
+          <div class="auth-col-guide">
+            <span class="auth-guide-eyebrow">First-time setup · ~30s</span>
+            <div class="auth-steps-wrap">
+              <div class="auth-step-card">
+                <span class="auth-step-num">1</span>
+                <div class="auth-step-body">
+                  <strong>Create a free Spotify app</strong>
+                  <p>Click <strong>Create app</strong> and enter any name &amp; description.</p>
+                  <button id="btn-open-spotify-dashboard" class="btn btn-secondary btn-sm auth-dashboard-btn" type="button">
+                    Open Spotify Dashboard ↗
+                  </button>
+                </div>
+              </div>
+
+              <div class="auth-step-card">
+                <span class="auth-step-num">2</span>
+                <div class="auth-step-body">
+                  <strong>Add this redirect link</strong>
+                  <p>Paste into <strong>Redirect URIs</strong>, press <strong>Add</strong>, then <strong>Save</strong>:</p>
+                  <div class="copy-row copy-row-pill">
+                    <code id="setup-redirect-uri">http://127.0.0.1:43821/callback</code>
+                    <button id="btn-copy-redirect" class="btn btn-secondary btn-sm" type="button">Copy</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="auth-step-card">
+                <span class="auth-step-num">3</span>
+                <div class="auth-step-body">
+                  <strong>Copy your Client ID</strong>
+                  <p>Open your new app and paste its <strong>Client ID</strong> on the left.</p>
+                </div>
+              </div>
+            </div>
           </div>
         </form>
-
-        <div class="auth-demo-box">
-          <div>
-            <strong>Just looking around?</strong>
-            <p>Explore the full app offline with built-in synth music — no Spotify account needed.</p>
-          </div>
-          <button id="btn-enter-demo" class="btn btn-secondary btn-demo-entry" type="button">
-            ✦ Try Demo Mode
-          </button>
-        </div>
       </div>
     </section>
 
@@ -228,6 +239,18 @@
           <span class="top-bar-sep win-ctrl-group" aria-hidden="true"></span>
 
           <div class="topbar-win-controls win-ctrl-group" aria-label="Window controls">
+            <button
+              id="btn-mini-mode"
+              class="win-ctrl-btn"
+              type="button"
+              data-tooltip="Mini player pill (P)"
+              aria-label="Switch to floating mini player pill"
+            >
+              <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="1.25" y="2.25" width="11.5" height="9.5" rx="1.8" />
+                <rect x="6.5" y="7" width="4.8" height="3.2" rx="1.3" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
             <button class="win-ctrl-btn" type="button" data-win-action="min" aria-label="Minimize" title="Minimize">
               <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35">
                 <line x1="1.5" y1="6" x2="10.5" y2="6" />
@@ -653,14 +676,292 @@
           <!-- Synced Live Lyrics View -->
           <div id="lyrics-view" class="view-pane lyrics-view-pane hidden">
             <div class="lyrics-floating-controls">
+              <div id="lyrics-offset-group" class="lyrics-offset-pill hidden" role="group" aria-label="Lyric timing offset">
+                <button id="btn-lyrics-offset-minus" class="lyrics-offset-btn" type="button" data-tooltip="Lyrics earlier (-0.5s) [" aria-label="Shift lyrics 0.5 seconds earlier">−</button>
+                <button id="btn-lyrics-offset-reset" class="lyrics-offset-val" type="button" data-tooltip="Reset lyric timing offset" aria-label="Reset lyric timing offset">0.0s</button>
+                <button id="btn-lyrics-offset-plus" class="lyrics-offset-btn" type="button" data-tooltip="Lyrics later (+0.5s) ]" aria-label="Shift lyrics 0.5 seconds later">+</button>
+              </div>
               <button id="btn-lyrics-sync" class="btn btn-secondary btn-xs hidden" type="button">Sync</button>
-              <button id="btn-lyrics-close" class="icon-btn" type="button" data-tooltip="Close lyrics" aria-label="Close lyrics">✕</button>
+              <button id="btn-lyrics-close" class="icon-btn" type="button" data-tooltip="Close lyrics (Esc)" aria-label="Close lyrics">✕</button>
             </div>
             <div id="lyrics-scroll" class="subview-scroll lyrics-scroll">
               <div id="lyrics-body" class="lyrics-body"></div>
             </div>
           </div>
         </main>
+
+        <!-- Frosted Slide-Over Refresh Mixes & Sync Checklist Drawer -->
+          <aside id="mixes-modal" class="settings-drawer mixes-drawer hidden" role="dialog" aria-label="Refresh Mixes and Sync Checklist">
+            <div class="settings-drawer-header">
+              <div>
+                <h2>Refresh Mixes</h2>
+                <p class="modal-subtitle">Sync Daylist, Discover Weekly, Daily Mix 1–6, or pick playlists below.</p>
+              </div>
+              <button id="btn-close-mixes" class="icon-btn" type="button" aria-label="Close">✕</button>
+            </div>
+            <div class="settings-drawer-scroll mixes-drawer-body">
+              <div id="mixes-status-box" class="mixes-status-box"></div>
+
+              <div class="add-mix-section">
+                <div class="checklist-toolbar">
+                  <span class="add-mix-label">Select playlists to sync</span>
+                  <div class="checklist-quick-btns">
+                    <button id="btn-check-stale" class="btn btn-ghost btn-xs" type="button">Out of Sync</button>
+                    <button id="btn-check-core" class="btn btn-ghost btn-xs" type="button">Core &amp; Daily</button>
+                    <button id="btn-check-all" class="btn btn-ghost btn-xs" type="button">All</button>
+                    <button id="btn-check-none" class="btn btn-ghost btn-xs" type="button">None</button>
+                  </div>
+                </div>
+                <div id="mixes-checklist-list" class="discovered-mixes-list drawer-mixes-list"></div>
+              </div>
+            </div>
+            <div class="drawer-footer">
+              <button id="btn-install-spicetify-ext" class="btn btn-secondary btn-sm" type="button">
+                Install Extension
+              </button>
+              <div class="modal-footer-right">
+                <button id="btn-sync-checklist-selected" class="btn btn-secondary btn-sm" type="button" disabled>
+                  Sync Selected
+                </button>
+                <button id="btn-run-mixes-sync" class="btn btn-primary btn-sm" type="button">
+                  Refresh Mixes
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          <!-- Frosted Slide-Over Add Mood Playlists Drawer -->
+          <aside id="add-mix-modal" class="settings-drawer add-mix-drawer hidden" role="dialog" aria-label="Add Mood Playlists">
+            <div class="settings-drawer-header">
+              <div>
+                <h2>Add Mood Playlists</h2>
+                <p class="modal-subtitle">Search any vibe, scan your hub, or paste a playlist link.</p>
+              </div>
+              <button id="btn-close-add-mix" class="icon-btn" type="button" aria-label="Close">✕</button>
+            </div>
+            <div class="settings-drawer-scroll mixes-drawer-body">
+              <div class="add-mix-section">
+                <div class="checklist-toolbar">
+                  <span class="add-mix-label">Find mood playlists</span>
+                  <button id="btn-scan-spotify-mixes" class="btn btn-secondary btn-xs" type="button">
+                    Scan Hub
+                  </button>
+                </div>
+                <form id="spotify-mix-search-form" class="custom-mix-row">
+                  <input
+                    id="input-spotify-mix-search"
+                    type="search"
+                    placeholder="Search any mood or vibe (e.g. chill, focus, sad)..."
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button id="btn-search-spotify-mixes" class="btn btn-primary btn-sm" type="submit">
+                    Search
+                  </button>
+                </form>
+                <div id="mood-quick-chips" class="mood-quick-chips" aria-label="Quick mood suggestions">
+                  <button type="button" class="mood-chip" data-mood-query="chill">Chill</button>
+                  <button type="button" class="mood-chip" data-mood-query="focus">Focus</button>
+                  <button type="button" class="mood-chip" data-mood-query="sad">Sad</button>
+                  <button type="button" class="mood-chip" data-mood-query="happy">Happy</button>
+                  <button type="button" class="mood-chip" data-mood-query="lofi">Lo-Fi</button>
+                  <button type="button" class="mood-chip" data-mood-query="late night">Late Night</button>
+                  <button type="button" class="mood-chip" data-mood-query="workout">Workout</button>
+                  <button type="button" class="mood-chip" data-mood-query="2000s">2000s</button>
+                  <button type="button" class="mood-chip" data-mood-query="indie">Indie</button>
+                </div>
+                <input
+                  id="input-discovered-mix-filter"
+                  class="discovered-mix-filter hidden"
+                  type="search"
+                  placeholder="Search results"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <div id="discovered-mixes-list" class="discovered-mixes-list drawer-mixes-list">
+                  <p class="empty-hint">Pick a quick vibe above, search any mood, or click <strong>Scan Hub</strong>.</p>
+                </div>
+              </div>
+
+              <div class="add-mix-divider"><span>or paste a playlist link</span></div>
+
+              <div class="add-mix-section">
+                <form id="custom-mix-form" class="custom-mix-row">
+                  <input
+                    id="input-custom-mix-url"
+                    type="text"
+                    placeholder="https://open.spotify.com/playlist/..."
+                    autocomplete="off"
+                  />
+                  <button id="btn-mirror-custom-url" class="btn btn-secondary btn-sm" type="submit">
+                    Add Link
+                  </button>
+                </form>
+              </div>
+            </div>
+            <div class="drawer-footer">
+              <span id="add-mix-selected-count" class="add-mix-count"></span>
+              <button id="btn-mirror-selected-mixes" class="btn btn-primary btn-sm" type="button" disabled>
+                Add Selected
+              </button>
+            </div>
+          </aside>
+
+          <!-- Frosted Slide-Over Settings Drawer -->
+          <aside id="settings-modal" class="settings-drawer hidden" role="dialog" aria-label="Settings">
+            <div class="settings-drawer-header">
+              <div>
+                <h2>Settings</h2>
+                <p class="modal-subtitle">Personalize Eurydice live.</p>
+              </div>
+              <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Close settings">✕</button>
+            </div>
+            <form id="settings-form" class="setup-form settings-body settings-drawer-scroll">
+              <div class="settings-section">
+                <div class="settings-section-head">
+                  <span class="settings-section-title">Appearance</span>
+                  <div id="mode-toggle-group" class="mode-segmented" role="radiogroup" aria-label="Appearance mode">
+                    <button type="button" class="mode-seg-btn active" data-mode-pick="dark" aria-checked="true">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                      </svg>
+                      <span>Dark</span>
+                    </button>
+                    <button type="button" class="mode-seg-btn" data-mode-pick="light" aria-checked="false">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="4.5" />
+                        <line x1="12" y1="2.5" x2="12" y2="4.5" />
+                        <line x1="12" y1="19.5" x2="12" y2="21.5" />
+                        <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
+                        <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
+                        <line x1="2.5" y1="12" x2="4.5" y2="12" />
+                        <line x1="19.5" y1="12" x2="21.5" y2="12" />
+                        <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
+                        <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
+                      </svg>
+                      <span>Light</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="settings-section-head">
+                  <span class="settings-section-title">Theme</span>
+                  <span class="settings-section-hint">Updates live</span>
+                </div>
+                <div id="theme-swatch-grid" class="theme-swatch-grid" role="radiogroup" aria-label="Accent theme">
+                  <button type="button" class="theme-swatch" data-theme-pick="violet">
+                    <span class="swatch-dot" style="--sw-bg:#141219; --sw-accent:#a78bfa;"></span>
+                    <span>Violet</span>
+                  </button>
+                  <button type="button" class="theme-swatch" data-theme-pick="teal">
+                    <span class="swatch-dot" style="--sw-bg:#0f1617; --sw-accent:#2dd4bf;"></span>
+                    <span>Teal</span>
+                  </button>
+                  <button type="button" class="theme-swatch" data-theme-pick="amber">
+                    <span class="swatch-dot" style="--sw-bg:#151210; --sw-accent:#f59e0b;"></span>
+                    <span>Amber</span>
+                  </button>
+                  <button type="button" class="theme-swatch" data-theme-pick="sky">
+                    <span class="swatch-dot" style="--sw-bg:#0f141a; --sw-accent:#38bdf8;"></span>
+                    <span>Sky</span>
+                  </button>
+                  <button type="button" class="theme-swatch" data-theme-pick="coral">
+                    <span class="swatch-dot" style="--sw-bg:#171214; --sw-accent:#fb7185;"></span>
+                    <span>Coral</span>
+                  </button>
+                  <button type="button" class="theme-swatch" data-theme-pick="silver">
+                    <span class="swatch-dot" style="--sw-bg:#131316; --sw-accent:#d4d4d8;"></span>
+                    <span>Mono</span>
+                  </button>
+                  <button type="button" class="theme-swatch" data-theme-pick="emerald">
+                    <span class="swatch-dot" style="--sw-bg:#101412; --sw-accent:#1db954;"></span>
+                    <span>Emerald</span>
+                  </button>
+                </div>
+
+                <label class="settings-toggle-row desktop-only-port">
+                  <div class="settings-toggle-copy">
+                    <span class="settings-toggle-title">Keep UI live when unfocused</span>
+                    <span class="settings-toggle-sub">Keep progress updating while visible behind other windows (still hibernates when minimized).</span>
+                  </div>
+                  <input id="toggle-live-unfocused" class="settings-switch" type="checkbox" />
+                </label>
+
+                <label class="settings-toggle-row desktop-only-port">
+                  <div class="settings-toggle-copy">
+                    <span class="settings-toggle-title">Auto-trim idle memory</span>
+                    <span class="settings-toggle-sub">Reclaim cold GPU &amp; Chromium RAM after 12s of inactivity.</span>
+                  </div>
+                  <input id="toggle-idle-trim" class="settings-switch" type="checkbox" />
+                </label>
+
+                <div class="settings-toggle-row settings-select-row desktop-only-port">
+                  <div class="settings-toggle-copy">
+                    <span class="settings-toggle-title">Hardware acceleration (GPU)</span>
+                    <span class="settings-toggle-sub">Smoother scrolling; off saves ~150 MB RAM. Requires restart.</span>
+                  </div>
+                  <div class="settings-gpu-controls">
+                    <button id="btn-restart-for-gpu" class="btn btn-secondary btn-xs hidden" type="button">Restart</button>
+                    <input id="toggle-gpu-enabled" class="settings-switch" type="checkbox" aria-label="Hardware acceleration (GPU)" />
+                  </div>
+                </div>
+
+                <div class="settings-toggle-row settings-select-row">
+                  <div class="settings-toggle-copy">
+                    <span class="settings-toggle-title">Cover art quality</span>
+                    <span class="settings-toggle-sub">Keep original sharpness or reduce image memory.</span>
+                  </div>
+                  <select id="select-cover-quality" class="settings-inline-select" aria-label="Cover art quality">
+                    <option value="high">High (Original)</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="low">RAM Saver</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="auth-only-setting settings-section">
+                <span class="settings-section-title">Spotify Connection</span>
+                <label for="modal-client-id">Client ID</label>
+                <input id="modal-client-id" type="text" required />
+
+                <label for="modal-device-name">Device Name</label>
+                <input id="modal-device-name" type="text" required />
+
+                <details class="auth-advanced desktop-only-port">
+                  <summary>Advanced (callback port)</summary>
+                  <div class="auth-advanced-fields">
+                    <label for="modal-redirect-port">Callback Port</label>
+                    <input id="modal-redirect-port" type="number" min="1024" max="65535" required />
+                  </div>
+                </details>
+
+                <div class="modal-footer">
+                  <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Cache</button>
+                  <button class="btn btn-primary" type="submit">Save Changes</button>
+                </div>
+              </div>
+
+              <details class="auth-advanced settings-shortcuts-details">
+                <summary>Keyboard Shortcuts</summary>
+                <div class="shortcuts-grid">
+                  <span>Play / Pause</span><kbd>Space</kbd>
+                  <span>Global Search</span><kbd>Ctrl+K</kbd>
+                  <span>Mini Player Pill</span><kbd>P</kbd>
+                  <span>Lyrics / Queue</span><kbd>L / Q</kbd>
+                  <span>Mute / Shuffle / Repeat</span><kbd>M / S / R</kbd>
+                  <span>Seek ±5s / Skip Track</span><kbd>←→ / Shift+←→</kbd>
+                  <span>Back / Forward</span><kbd>Alt+←→ / Mouse4·5</kbd>
+                  <span>Lyric Offset ±0.5s</span><kbd>[ / ]</kbd>
+                </div>
+              </details>
+
+              <div class="settings-account-row">
+                <span id="settings-account-label" class="settings-account-label">Signed in</span>
+                <button id="btn-settings-logout" class="btn btn-danger-ghost btn-sm" type="button">
+                  Sign Out
+                </button>
+              </div>
+            </form>
+          </aside>
       </div>
 
       <!-- Bottom Player Bar -->
@@ -789,10 +1090,27 @@
           </button>
 
           <button
+            id="btn-sleep-timer"
+            class="icon-btn sleep-timer-btn"
+            type="button"
+            data-tooltip="Sleep timer"
+            aria-label="Sleep timer"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8" />
+              <path d="M12 9v4l2.5 1.5" />
+              <path d="M9 2h6" />
+              <path d="M12 2v3" />
+            </svg>
+            <span id="sleep-timer-badge" class="sleep-timer-badge hidden"></span>
+          </button>
+
+          <button
             id="btn-queue"
             class="icon-btn queue-toggle-btn"
             type="button"
-            data-tooltip="Up Next queue"
+            data-tooltip="Up Next queue (Q)"
             aria-label="Show Up Next queue"
             aria-expanded="false"
           >
@@ -824,10 +1142,23 @@
           </button>
 
           <div class="volume-wrap">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-            </svg>
+            <button
+              id="btn-mute"
+              class="icon-btn mute-btn"
+              type="button"
+              data-tooltip="Mute (M)"
+              aria-label="Mute or unmute"
+            >
+              <svg id="icon-vol-on" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              </svg>
+              <svg id="icon-vol-muted" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="22" y1="9" x2="16" y2="15" />
+                <line x1="16" y1="9" x2="22" y2="15" />
+              </svg>
+            </button>
             <input
               id="volume-slider"
               class="range-slider volume-slider"
@@ -836,6 +1167,22 @@
               max="100"
               value="80"
             />
+          </div>
+        </div>
+
+        <!-- Sleep Timer Popover -->
+        <div id="sleep-timer-popover" class="sleep-timer-popover hidden" role="dialog" aria-label="Sleep timer">
+          <div class="queue-popover-header">
+            <span>Sleep Timer</span>
+            <span id="sleep-timer-status" class="sleep-timer-status">Off</span>
+          </div>
+          <div class="sleep-timer-options">
+            <button class="sleep-timer-opt" type="button" data-sleep-mins="15">15 minutes</button>
+            <button class="sleep-timer-opt" type="button" data-sleep-mins="30">30 minutes</button>
+            <button class="sleep-timer-opt" type="button" data-sleep-mins="45">45 minutes</button>
+            <button class="sleep-timer-opt" type="button" data-sleep-mins="60">1 hour</button>
+            <button class="sleep-timer-opt" type="button" data-sleep-mode="end_of_track">End of current track</button>
+            <button id="btn-sleep-cancel" class="sleep-timer-opt sleep-timer-cancel hidden" type="button">Turn off timer</button>
           </div>
         </div>
 
@@ -848,129 +1195,53 @@
           <div id="queue-popover-body" class="queue-popover-body"></div>
         </div>
       </footer>
-    </div>
 
-    <!-- Refresh Mixes & Sync Checklist Modal -->
-    <div id="mixes-modal" class="modal-backdrop hidden">
-      <div class="modal-card modal-card-wide">
-        <div class="modal-header">
-          <h2>Refresh Mixes</h2>
-          <button id="btn-close-mixes" class="icon-btn" aria-label="Close">✕</button>
+      <!-- Floating Always-On-Top Mini Player Pill -->
+      <div id="mini-pill" class="mini-pill hidden" role="region" aria-label="Eurydice Mini Player">
+        <div id="mini-art" class="mini-pill-bg" aria-hidden="true"></div>
+        <div class="mini-pill-scrim" aria-hidden="true"></div>
+        <div class="mini-pill-top">
+          <button id="mini-minimize" class="icon-btn mini-pill-btn mini-pill-min" type="button" title="Minimize to taskbar" aria-label="Minimize to taskbar">
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <line x1="2" y1="6" x2="10" y2="6" />
+            </svg>
+          </button>
+          <div class="mini-pill-meta">
+            <div id="mini-title" class="mini-pill-title">Nothing playing</div>
+            <div id="mini-artist" class="mini-pill-artist">Select a track in Eurydice</div>
+          </div>
+          <button id="mini-expand" class="icon-btn mini-pill-btn mini-pill-expand" type="button" title="Expand Eurydice (P)" aria-label="Expand back to full window">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+          </button>
         </div>
-        <div class="mixes-body">
-          <p class="mixes-desc">
-            Updates <strong>Daylist</strong>, <strong>Discover Weekly</strong>, and <strong>Daily Mix 1–6</strong>,
-            or pick specific playlists below.
-          </p>
-
-          <div class="add-mix-section">
-            <div class="checklist-toolbar">
-              <span class="add-mix-label">Select playlists to sync</span>
-              <div class="checklist-quick-btns">
-                <button id="btn-check-stale" class="btn btn-ghost btn-xs" type="button">Out of Sync</button>
-                <button id="btn-check-core" class="btn btn-ghost btn-xs" type="button">Core &amp; Daily</button>
-                <button id="btn-check-all" class="btn btn-ghost btn-xs" type="button">All</button>
-                <button id="btn-check-none" class="btn btn-ghost btn-xs" type="button">None</button>
-              </div>
-            </div>
-            <div id="mixes-checklist-list" class="discovered-mixes-list"></div>
-          </div>
-
-          <div id="mixes-status-box" class="mixes-status-box"></div>
-
-          <div class="modal-footer">
-            <button id="btn-install-spicetify-ext" class="btn btn-secondary btn-sm" type="button">
-              Install Extension
-            </button>
-            <div class="modal-footer-right">
-              <button id="btn-sync-checklist-selected" class="btn btn-secondary" type="button" disabled>
-                Sync Selected
-              </button>
-              <button id="btn-run-mixes-sync" class="btn btn-primary" type="button">
-                Refresh Mixes
-              </button>
-            </div>
-          </div>
+        <div class="mini-pill-controls">
+          <button id="mini-prev" class="icon-btn mini-pill-btn mini-pill-skip" type="button" title="Previous track" aria-label="Previous track">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+              <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+            </svg>
+          </button>
+          <button id="mini-play-pause" class="play-circle-btn mini-pill-play" type="button" title="Play / Pause" aria-label="Play or pause">
+            <svg id="mini-icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+              <polygon points="7,5 20,12 7,19" />
+            </svg>
+            <svg id="mini-icon-pause" class="hidden" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+              <rect x="6" y="5" width="4" height="14" rx="1" />
+              <rect x="14" y="5" width="4" height="14" rx="1" />
+            </svg>
+          </button>
+          <button id="mini-next" class="icon-btn mini-pill-btn mini-pill-skip" type="button" title="Next track" aria-label="Next track">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+              <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+            </svg>
+          </button>
         </div>
-      </div>
-    </div>
-
-    <!-- Add Spotify Mood / Mix Playlist Modal -->
-    <div id="add-mix-modal" class="modal-backdrop hidden">
-      <div class="modal-card modal-card-wide">
-        <div class="modal-header">
-          <div>
-            <h2>Add Mood Playlists</h2>
-            <p class="modal-subtitle">Search Spotify for any vibe, browse your hub, or paste a playlist link.</p>
-          </div>
-          <button id="btn-close-add-mix" class="icon-btn" aria-label="Close">✕</button>
-        </div>
-        <div class="mixes-body">
-          <div class="add-mix-section">
-            <div class="add-mix-scan-bar">
-              <span class="add-mix-label">Find mood playlists</span>
-              <button id="btn-scan-spotify-mixes" class="btn btn-secondary btn-sm" type="button">
-                Scan Hub
-              </button>
-            </div>
-            <form id="spotify-mix-search-form" class="custom-mix-row">
-              <input
-                id="input-spotify-mix-search"
-                type="search"
-                placeholder="Search any mood or vibe (e.g. chill, focus, sad, 2000s)..."
-                autocomplete="off"
-                spellcheck="false"
-              />
-              <button id="btn-search-spotify-mixes" class="btn btn-primary" type="submit">
-                Search
-              </button>
-            </form>
-            <div id="mood-quick-chips" class="mood-quick-chips" aria-label="Quick mood suggestions">
-              <button type="button" class="mood-chip" data-mood-query="chill">Chill</button>
-              <button type="button" class="mood-chip" data-mood-query="focus">Focus</button>
-              <button type="button" class="mood-chip" data-mood-query="sad">Sad</button>
-              <button type="button" class="mood-chip" data-mood-query="happy">Happy</button>
-              <button type="button" class="mood-chip" data-mood-query="lofi">Lo-Fi</button>
-              <button type="button" class="mood-chip" data-mood-query="late night">Late Night</button>
-              <button type="button" class="mood-chip" data-mood-query="workout">Workout</button>
-              <button type="button" class="mood-chip" data-mood-query="2000s">2000s</button>
-              <button type="button" class="mood-chip" data-mood-query="indie">Indie</button>
-            </div>
-            <input
-              id="input-discovered-mix-filter"
-              class="discovered-mix-filter hidden"
-              type="search"
-              placeholder="Search results"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <div id="discovered-mixes-list" class="discovered-mixes-list discovered-mixes-grid">
-              <p class="empty-hint">Pick a quick vibe above, search any mood, or click <strong>Scan Hub</strong>.</p>
-            </div>
-          </div>
-
-          <div class="add-mix-divider"><span>or paste a playlist link</span></div>
-
-          <div class="add-mix-section">
-            <form id="custom-mix-form" class="custom-mix-row">
-              <input
-                id="input-custom-mix-url"
-                type="text"
-                placeholder="https://open.spotify.com/playlist/..."
-                autocomplete="off"
-              />
-              <button id="btn-mirror-custom-url" class="btn btn-secondary" type="submit">
-                Add Link
-              </button>
-            </form>
-          </div>
-
-          <div class="modal-footer">
-            <span id="add-mix-selected-count" class="add-mix-count"></span>
-            <button id="btn-mirror-selected-mixes" class="btn btn-primary" type="button" disabled>
-              Add Selected
-            </button>
-          </div>
+        <div id="mini-progress-track" class="mini-pill-progress" title="Click to seek">
+          <div id="mini-progress-fill" class="mini-pill-progress-fill"></div>
         </div>
       </div>
     </div>
@@ -996,150 +1267,6 @@
             </div>
           </div>
         </div>
-      </div>
-    </div>
-
-    <!-- Settings Modal -->
-    <div id="settings-modal" class="modal-backdrop hidden">
-      <div class="modal-card modal-card-lg">
-        <div class="modal-header">
-          <div>
-            <h2>Settings</h2>
-            <p class="modal-subtitle">Personalize Eurydice's look and Spotify connection.</p>
-          </div>
-          <button id="btn-close-settings" class="icon-btn" aria-label="Close">✕</button>
-        </div>
-        <form id="settings-form" class="setup-form settings-body">
-          <div class="settings-section">
-            <div class="settings-section-head">
-              <span class="settings-section-title">Appearance</span>
-              <div id="mode-toggle-group" class="mode-segmented" role="radiogroup" aria-label="Appearance mode">
-                <button type="button" class="mode-seg-btn active" data-mode-pick="dark" aria-checked="true">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-                  </svg>
-                  <span>Dark</span>
-                </button>
-                <button type="button" class="mode-seg-btn" data-mode-pick="light" aria-checked="false">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="4.5" />
-                    <line x1="12" y1="2.5" x2="12" y2="4.5" />
-                    <line x1="12" y1="19.5" x2="12" y2="21.5" />
-                    <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
-                    <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
-                    <line x1="2.5" y1="12" x2="4.5" y2="12" />
-                    <line x1="19.5" y1="12" x2="21.5" y2="12" />
-                    <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
-                    <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
-                  </svg>
-                  <span>Light</span>
-                </button>
-              </div>
-            </div>
-            <div class="settings-section-head">
-              <span class="settings-section-title">Theme</span>
-              <span class="settings-section-hint">Updates live</span>
-            </div>
-            <div id="theme-swatch-grid" class="theme-swatch-grid" role="radiogroup" aria-label="Accent theme">
-              <button type="button" class="theme-swatch" data-theme-pick="violet">
-                <span class="swatch-dot" style="--sw-bg:#141219; --sw-accent:#a78bfa;"></span>
-                <span>Nocturnal Violet</span>
-              </button>
-              <button type="button" class="theme-swatch" data-theme-pick="teal">
-                <span class="swatch-dot" style="--sw-bg:#0f1617; --sw-accent:#2dd4bf;"></span>
-                <span>Airy Teal</span>
-              </button>
-              <button type="button" class="theme-swatch" data-theme-pick="amber">
-                <span class="swatch-dot" style="--sw-bg:#151210; --sw-accent:#f59e0b;"></span>
-                <span>Hi-Fi Amber</span>
-              </button>
-              <button type="button" class="theme-swatch" data-theme-pick="sky">
-                <span class="swatch-dot" style="--sw-bg:#0f141a; --sw-accent:#38bdf8;"></span>
-                <span>Sky Blue</span>
-              </button>
-              <button type="button" class="theme-swatch" data-theme-pick="coral">
-                <span class="swatch-dot" style="--sw-bg:#171214; --sw-accent:#fb7185;"></span>
-                <span>Coral Sunset</span>
-              </button>
-              <button type="button" class="theme-swatch" data-theme-pick="silver">
-                <span class="swatch-dot" style="--sw-bg:#131316; --sw-accent:#d4d4d8;"></span>
-                <span>Monochrome</span>
-              </button>
-              <button type="button" class="theme-swatch" data-theme-pick="emerald">
-                <span class="swatch-dot" style="--sw-bg:#101412; --sw-accent:#1db954;"></span>
-                <span>Classic Emerald</span>
-              </button>
-            </div>
-
-            <label class="settings-toggle-row desktop-only-port">
-              <div class="settings-toggle-copy">
-                <span class="settings-toggle-title">Keep UI live when unfocused</span>
-                <span class="settings-toggle-sub">Keep playback progress updating while visible behind or beside other windows (still hibernates when minimized).</span>
-              </div>
-              <input id="toggle-live-unfocused" class="settings-switch" type="checkbox" />
-            </label>
-
-            <label class="settings-toggle-row desktop-only-port">
-              <div class="settings-toggle-copy">
-                <span class="settings-toggle-title">Auto-trim idle memory</span>
-                <span class="settings-toggle-sub">Gently reclaim cold GPU &amp; Chromium RAM after 12s of inactivity while Eurydice is open.</span>
-              </div>
-              <input id="toggle-idle-trim" class="settings-switch" type="checkbox" />
-            </label>
-
-            <div class="settings-toggle-row settings-select-row desktop-only-port">
-              <div class="settings-toggle-copy">
-                <span class="settings-toggle-title">Hardware acceleration (GPU)</span>
-                <span class="settings-toggle-sub">Smoother scrolling &amp; lower CPU when active; off saves ~150 MB active RAM. Requires restart.</span>
-              </div>
-              <div class="settings-gpu-controls">
-                <button id="btn-restart-for-gpu" class="btn btn-secondary btn-xs hidden" type="button">Restart</button>
-                <input id="toggle-gpu-enabled" class="settings-switch" type="checkbox" aria-label="Hardware acceleration (GPU)" />
-              </div>
-            </div>
-
-            <div class="settings-toggle-row settings-select-row">
-              <div class="settings-toggle-copy">
-                <span class="settings-toggle-title">Cover art quality</span>
-                <span class="settings-toggle-sub">Keep original artwork sharpness or choose Balanced / RAM Saver to reduce image memory.</span>
-              </div>
-              <select id="select-cover-quality" class="settings-inline-select" aria-label="Cover art quality">
-                <option value="high">High (Original)</option>
-                <option value="balanced">Balanced</option>
-                <option value="low">RAM Saver</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="auth-only-setting settings-section">
-            <span class="settings-section-title">Spotify Connection</span>
-            <label for="modal-client-id">Client ID</label>
-            <input id="modal-client-id" type="text" required />
-
-            <label for="modal-device-name">Device Name</label>
-            <input id="modal-device-name" type="text" required />
-
-            <details class="auth-advanced desktop-only-port">
-              <summary>Advanced (callback port)</summary>
-              <div class="auth-advanced-fields">
-                <label for="modal-redirect-port">Callback Port</label>
-                <input id="modal-redirect-port" type="number" min="1024" max="65535" required />
-              </div>
-            </details>
-
-            <div class="modal-footer">
-              <button id="btn-clear-cache" class="btn btn-ghost" type="button">Clear Cache</button>
-              <button class="btn btn-primary" type="submit">Save Changes</button>
-            </div>
-          </div>
-
-          <div class="settings-account-row">
-            <span id="settings-account-label" class="settings-account-label">Signed in</span>
-            <button id="btn-settings-logout" class="btn btn-danger-ghost btn-sm" type="button">
-              Sign Out
-            </button>
-          </div>
-        </form>
       </div>
     </div>
 

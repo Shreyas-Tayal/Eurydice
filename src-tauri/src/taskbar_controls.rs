@@ -21,6 +21,8 @@ mod win32 {
     const THBN_CLICKED: u16 = 0x1800;
 
     const WM_COMMAND: u32 = 0x0111;
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const SC_MINIMIZE: usize = 0xF020;
     const WM_NCDESTROY: u32 = 0x0082;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
     const BI_RGB: u32 = 0;
@@ -242,9 +244,9 @@ mod win32 {
     {
         const SIZE: usize = 24;
         let mut mask = [[false; SIZE]; SIZE];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                mask[y][x] = inside(x as f32 + 0.5, y as f32 + 0.5);
+        for (y, row) in mask.iter_mut().enumerate() {
+            for (x, cell) in row.iter_mut().enumerate() {
+                *cell = inside(x as f32 + 0.5, y as f32 + 0.5);
             }
         }
 
@@ -420,6 +422,24 @@ mod win32 {
                     return 0;
                 }
             }
+        } else if u_msg == WM_SYSCOMMAND
+            && (w_param & 0xFFF0) == SC_MINIMIZE
+            && dw_ref_data != 0
+        {
+            use tauri::Manager;
+            let app = &*(dw_ref_data as *const AppHandle);
+            if let Some(state) = app.try_state::<crate::AppState>() {
+                if state
+                    .is_mini_mode
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    && !state
+                        .allow_mini_minimize
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    let _ = app.emit("eurydice-exit-mini", true);
+                    return 0;
+                }
+            }
         } else if u_msg == WM_NCDESTROY {
             RemoveWindowSubclass(hwnd, subclass_proc, u_id_subclass);
             if dw_ref_data != 0 {
@@ -451,7 +471,7 @@ mod win32 {
             let Ok(raw_hwnd) = win_clone.hwnd() else {
                 return;
             };
-            let hwnd = raw_hwnd.0 as *mut c_void;
+            let hwnd = raw_hwnd.0;
 
             unsafe {
                 let mut raw_ptr: *mut c_void = null_mut();

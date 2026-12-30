@@ -372,11 +372,9 @@ pub async fn load_artist_radio(
 
 /// Cleanly closes minimized Spotify.exe ONLY if Eurydice launched it during a `keep_open` session.
 pub async fn close_bridge_spotify_if_launched() -> bool {
-    if BRIDGE_LAUNCHED_SPOTIFY.swap(false, Ordering::SeqCst) {
-        if is_spotify_running_async().await {
-            close_spotify_cleanly().await;
-            return true;
-        }
+    if BRIDGE_LAUNCHED_SPOTIFY.swap(false, Ordering::SeqCst) && is_spotify_running_async().await {
+        close_spotify_cleanly().await;
+        return true;
     }
     false
 }
@@ -841,7 +839,7 @@ async fn is_spotify_running_async() -> bool {
         .unwrap_or(false)
 }
 
-fn launch_spotify_minimized(exe: &PathBuf) -> Result<(), String> {
+fn launch_spotify_minimized(exe: &std::path::Path) -> Result<(), String> {
     let exe_str = exe.to_string_lossy().into_owned();
     // `/belownormal` keeps official Spotify's Chromium boot from starving Eurydice's UI thread
     hidden_command("cmd")

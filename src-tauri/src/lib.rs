@@ -16,9 +16,17 @@ use spotify_api::{
     TrackItem, UserProfile,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tauri::{Emitter, Manager, State};
 use tokio::sync::RwLock;
+
+#[derive(Debug, Clone)]
+pub struct SavedWindowBounds {
+    pub was_maximized: bool,
+    pub position: Option<tauri::PhysicalPosition<i32>>,
+    pub size: Option<tauri::PhysicalSize<u32>>,
+}
 
 pub struct AppState {
     pub paths: AppPaths,
@@ -28,8 +36,15 @@ pub struct AppState {
     pub pending_likes_count: Arc<AtomicUsize>,
     pub is_minimized: Arc<AtomicBool>,
     pub is_focused: Arc<AtomicBool>,
+    pub is_mini_mode: Arc<AtomicBool>,
+    pub allow_mini_minimize: Arc<AtomicBool>,
+    pub pending_restore_bounds: Arc<AtomicBool>,
     pub keep_live_unfocused: Arc<AtomicBool>,
     pub trim_gen: Arc<AtomicUsize>,
+    pub saved_window_bounds: Mutex<Option<SavedWindowBounds>>,
+    pub last_mini_pos: Mutex<Option<tauri::PhysicalPosition<i32>>>,
+    pub last_mini_size: Mutex<Option<tauri::PhysicalSize<u32>>>,
+    pub mini_entered_at: Mutex<Option<Instant>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -474,11 +489,58 @@ fn window_minimize(window: tauri::WebviewWindow) {
     let _ = window.minimize();
 }
 
+fn apply_default_windowed_bounds(window: &tauri::WebviewWindow) {
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let scale = monitor.scale_factor();
+        let wa = monitor.work_area();
+        // Spotify-style "almost fullscreen" windowed rect (~92% of monitor work area, centered)
+        let pad_x = ((wa.size.width as f64) * 0.04).max(28.0 * scale).round() as i32;
+        let pad_y = ((wa.size.height as f64) * 0.04).max(22.0 * scale).round() as i32;
+        let min_w = (820.0 * scale).round() as i32;
+        let min_h = (560.0 * scale).round() as i32;
+        let w = (wa.size.width as i32 - pad_x * 2).max(min_w).min(wa.size.width as i32);
+        let h = (wa.size.height as i32 - pad_y * 2).max(min_h).min(wa.size.height as i32);
+        let x = wa.position.x + (wa.size.width as i32 - w) / 2;
+        let y = wa.position.y + (wa.size.height as i32 - h) / 2;
+        let _ = window.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    } else {
+        let _ = window.set_size(tauri::LogicalSize::new(1280.0, 820.0));
+        let _ = window.center();
+    }
+}
+
+fn is_pos_on_any_monitor(window: &tauri::WebviewWindow, pos: tauri::PhysicalPosition<i32>) -> bool {
+    if let Ok(monitors) = window.available_monitors() {
+        for m in monitors {
+            let wa = m.work_area();
+            let in_x = pos.x >= wa.position.x - 40 && pos.x <= wa.position.x + wa.size.width as i32 - 40;
+            let in_y = pos.y >= wa.position.y - 20 && pos.y <= wa.position.y + wa.size.height as i32 - 20;
+            if in_x && in_y {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[tauri::command]
 fn window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
     let is_max = window.is_maximized().unwrap_or(false);
     if is_max {
         let _ = window.unmaximize();
+        // If Windows's stored unmaximized rect was too small (after Pill Mode) or the tiny default
+        // config size, snap cleanly to the Spotify-style almost-fullscreen windowed rect.
+        let scale = window.scale_factor().unwrap_or(1.0);
+        if let Ok(sz) = window.outer_size() {
+            let log_w = sz.width as f64 / scale;
+            let log_h = sz.height as f64 / scale;
+            let is_tiny_or_default =
+                log_w < 820.0 || log_h < 560.0 || ((log_w - 1160.0).abs() < 24.0 && (log_h - 760.0).abs() < 24.0);
+            if is_tiny_or_default {
+                apply_default_windowed_bounds(&window);
+            }
+        }
         false
     } else {
         let _ = window.maximize();
@@ -496,9 +558,249 @@ fn window_close(window: tauri::WebviewWindow) {
     let _ = window.close();
 }
 
+#[cfg(windows)]
+fn is_cursor_inside_window(window: &tauri::WebviewWindow) -> bool {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        let mut pt = Point { x: 0, y: 0 };
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd.0 as isize, &mut rect) != 0 {
+                let pad = 12;
+                return pt.x >= rect.left - pad
+                    && pt.x <= rect.right + pad
+                    && pt.y >= rect.top - pad
+                    && pt.y <= rect.bottom + pad;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn is_cursor_inside_window(_window: &tauri::WebviewWindow) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn set_windows_corner_pref(window: &tauri::WebviewWindow, pref: u32) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as isize,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
 #[tauri::command]
 fn window_start_dragging(window: tauri::WebviewWindow) {
     let _ = window.start_dragging();
+}
+
+fn restore_saved_full_bounds(window: &tauri::WebviewWindow, state: &AppState) {
+    let saved = state
+        .saved_window_bounds
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    let scale = window.scale_factor().unwrap_or(1.0);
+
+    if let Some(bounds) = saved {
+        if bounds.was_maximized {
+            // Reset Windows's normal-restore rect to a Spotify-style almost-fullscreen window
+            // before maximizing, so clicking Windowed later lands cleanly with slim screen margins.
+            apply_default_windowed_bounds(window);
+            let _ = window.maximize();
+        } else {
+            let valid_size = bounds.size.filter(|sz| {
+                (sz.width as f64 / scale) >= 820.0 && (sz.height as f64 / scale) >= 560.0
+            });
+            if let Some(sz) = valid_size {
+                let _ = window.set_size(sz);
+                if let Some(pos) = bounds.position.filter(|p| is_pos_on_any_monitor(window, *p)) {
+                    let _ = window.set_position(pos);
+                } else {
+                    let _ = window.center();
+                }
+            } else {
+                apply_default_windowed_bounds(window);
+            }
+        }
+    } else {
+        apply_default_windowed_bounds(window);
+    }
+}
+
+#[tauri::command]
+fn window_minimize_from_mini_mode(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) {
+    if let Ok(pos) = window.outer_position() {
+        if let Ok(mut guard) = state.last_mini_pos.lock() {
+            *guard = Some(pos);
+        }
+    }
+    if let Ok(sz) = window.outer_size() {
+        if let Ok(mut guard) = state.last_mini_size.lock() {
+            *guard = Some(sz);
+        }
+    }
+
+    state.allow_mini_minimize.store(true, Ordering::Relaxed);
+    state.is_mini_mode.store(false, Ordering::Relaxed);
+    state.pending_restore_bounds.store(true, Ordering::Relaxed);
+
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_maximizable(true);
+    let _ = window.set_shadow(true);
+    #[cfg(windows)]
+    set_windows_corner_pref(&window, 0);
+    let _ = window.set_max_size(None::<tauri::LogicalSize<f64>>);
+    let _ = window.set_resizable(true);
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(820.0, 560.0)));
+    let _ = window.minimize();
+    state.allow_mini_minimize.store(false, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn window_set_mini_mode(
+    enabled: bool,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> bool {
+    const MINI_W: f64 = 158.0;
+    const MINI_H: f64 = 60.0;
+
+    let currently_mini = state.is_mini_mode.load(Ordering::Relaxed);
+    if enabled == currently_mini {
+        return enabled;
+    }
+
+    if enabled {
+        let was_maximized = window.is_maximized().unwrap_or(false);
+        let position = window.outer_position().ok();
+        let size = window.outer_size().ok();
+        if let Ok(mut guard) = state.saved_window_bounds.lock() {
+            *guard = Some(SavedWindowBounds {
+                was_maximized,
+                position,
+                size,
+            });
+        }
+
+        state.is_mini_mode.store(true, Ordering::Relaxed);
+        if let Ok(mut guard) = state.mini_entered_at.lock() {
+            *guard = Some(Instant::now());
+        }
+        state.trim_gen.fetch_add(1, Ordering::Relaxed);
+
+        if was_maximized {
+            let _ = window.unmaximize();
+        }
+        let _ = window.set_shadow(false);
+        let _ = window.set_maximizable(false);
+        #[cfg(windows)]
+        set_windows_corner_pref(&window, 1); // DWMWCP_DONOTROUND — let CSS render true anti-aliased pill corners
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(78.0, 54.0)));
+        let _ = window.set_max_size(Some(tauri::LogicalSize::new(264.0, 80.0)));
+        let _ = window.set_resizable(true);
+
+        let restored_mini_size = state
+            .last_mini_size
+            .lock()
+            .ok()
+            .and_then(|g| *g);
+        if let Some(sz) = restored_mini_size {
+            let _ = window.set_size(sz);
+        } else {
+            let _ = window.set_size(tauri::LogicalSize::new(MINI_W, MINI_H));
+        }
+        let _ = window.set_always_on_top(true);
+
+        let restored_mini_pos = state
+            .last_mini_pos
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .filter(|pos| is_pos_on_any_monitor(&window, *pos));
+
+        if let Some(pos) = restored_mini_pos {
+            let _ = window.set_position(pos);
+        } else if let Ok(Some(monitor)) = window.current_monitor() {
+            let scale = monitor.scale_factor();
+            let wa = monitor.work_area();
+            let pill_w = (MINI_W * scale).round() as i32;
+            let pill_h = (MINI_H * scale).round() as i32;
+            let margin = (14.0 * scale).round() as i32;
+            let x = wa.position.x + wa.size.width as i32 - pill_w - margin;
+            let y = wa.position.y + wa.size.height as i32 - pill_h - margin;
+            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+
+        true
+    } else {
+        if let Ok(pos) = window.outer_position() {
+            if let Ok(mut guard) = state.last_mini_pos.lock() {
+                *guard = Some(pos);
+            }
+        }
+        if let Ok(sz) = window.outer_size() {
+            if let Ok(mut guard) = state.last_mini_size.lock() {
+                *guard = Some(sz);
+            }
+        }
+
+        state.is_mini_mode.store(false, Ordering::Relaxed);
+        state.pending_restore_bounds.store(false, Ordering::Relaxed);
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_maximizable(true);
+        let _ = window.set_shadow(true);
+        #[cfg(windows)]
+        set_windows_corner_pref(&window, 0); // DWMWCP_DEFAULT
+        let _ = window.set_max_size(None::<tauri::LogicalSize<f64>>);
+        let _ = window.set_resizable(true);
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(820.0, 560.0)));
+
+        restore_saved_full_bounds(&window, &state);
+        let _ = window.set_focus();
+        false
+    }
 }
 
 #[tauri::command]
@@ -546,8 +848,15 @@ pub fn run() {
         pending_likes_count: Arc::new(AtomicUsize::new(0)),
         is_minimized: Arc::new(AtomicBool::new(false)),
         is_focused: Arc::new(AtomicBool::new(true)),
+        is_mini_mode: Arc::new(AtomicBool::new(false)),
+        allow_mini_minimize: Arc::new(AtomicBool::new(false)),
+        pending_restore_bounds: Arc::new(AtomicBool::new(false)),
         keep_live_unfocused: Arc::new(AtomicBool::new(false)),
         trim_gen: Arc::new(AtomicUsize::new(0)),
+        saved_window_bounds: Mutex::new(None),
+        last_mini_pos: Mutex::new(None),
+        last_mini_size: Mutex::new(None),
+        mini_entered_at: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -587,17 +896,41 @@ pub fn run() {
                 if *focused {
                     // Cancel any active background trim loop immediately on focus
                     state.trim_gen.fetch_add(1, Ordering::Relaxed);
-                } else if prev_focused && !state.keep_live_unfocused.load(Ordering::Relaxed) {
-                    // Unfocused (and user didn't opt into keeping unfocused UI live):
+
+                    // Clicking the Windows taskbar icon (or Alt+Tabbing) while in Pill Mode activates
+                    // the window with the cursor outside the pill — expand smoothly back to full mode!
+                    if !prev_focused && state.is_mini_mode.load(Ordering::Relaxed) {
+                        let settled = state
+                            .mini_entered_at
+                            .lock()
+                            .ok()
+                            .and_then(|g| *g)
+                            .map(|t| t.elapsed().as_millis() >= 450)
+                            .unwrap_or(true);
+                        if settled {
+                            if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                                if !is_cursor_inside_window(&wv) {
+                                    let _ = window.emit("eurydice-exit-mini", true);
+                                }
+                            }
+                        }
+                    }
+                } else if prev_focused
+                    && !state.keep_live_unfocused.load(Ordering::Relaxed)
+                    && !state.is_mini_mode.load(Ordering::Relaxed)
+                {
+                    // Unfocused (and user didn't opt into keeping unfocused UI live or mini pill mode):
                     // trim at 5s, +25s, then periodically every 3 min while still unfocused.
                     let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
                     let trim_gen = state.trim_gen.clone();
                     let focused_flag = state.is_focused.clone();
                     let live_flag = state.keep_live_unfocused.clone();
+                    let mini_flag = state.is_mini_mode.clone();
                     spawn_trim_loop(5, 25, move || {
                         trim_gen.load(Ordering::Relaxed) == gen
                             && !focused_flag.load(Ordering::Relaxed)
                             && !live_flag.load(Ordering::Relaxed)
+                            && !mini_flag.load(Ordering::Relaxed)
                     });
                 }
             }
@@ -619,6 +952,11 @@ pub fn run() {
                         });
                     } else {
                         state.trim_gen.fetch_add(1, Ordering::Relaxed);
+                        if state.pending_restore_bounds.swap(false, Ordering::Relaxed) {
+                            if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                                restore_saved_full_bounds(&wv, &state);
+                            }
+                        }
                     }
                 }
             }
@@ -648,6 +986,8 @@ pub fn run() {
             window_is_maximized,
             window_close,
             window_start_dragging,
+            window_set_mini_mode,
+            window_minimize_from_mini_mode,
             open_external_url,
             get_lyrics,
             search_spotify,

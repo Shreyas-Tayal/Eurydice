@@ -160,6 +160,7 @@ impl SpotifyApi {
 
     /// Unified authenticated Spotify HTTP request helper with single-flight 401 refresh,
     /// HTTP 429 Retry-After backoff, and structured status errors.
+    #[allow(clippy::too_many_arguments)]
     async fn send_authed_raw(
         &self,
         method: reqwest::Method,

@@ -79,10 +79,8 @@ impl LyricsResult {
 pub fn clean_track_title(raw: &str) -> String {
     let mut s = raw
         .trim()
-        .replace('\u{2018}', "'")
-        .replace('\u{2019}', "'")
-        .replace('\u{201C}', "\"")
-        .replace('\u{201D}', "\"");
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .replace(['\u{201C}', '\u{201D}'], "\"");
 
     // Remove trailing parenthetical or bracketed metadata tags
     loop {

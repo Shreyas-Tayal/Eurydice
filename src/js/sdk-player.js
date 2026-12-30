@@ -248,6 +248,11 @@ export class SpotifySdkPlayer {
     await this.player.togglePlay();
   }
 
+  async pause() {
+    if (!this.player) return;
+    await this.player.pause();
+  }
+
   async nextTrack() {
     if (!this.player) throw new Error('Audio player is not connected yet.');
     await this.player.nextTrack();
