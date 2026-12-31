@@ -82,7 +82,8 @@ const state = {
   moodsFilter: '',
   moodsSort: 'last_played',
   dismissedMixesPromo: localStorage.getItem('eurydice_dismiss_mixes_promo') === 'true',
-  lastPlayedByPlaylist: new Map(), // playlistId (or 'liked') -> epochMs
+  lastPlayedByPlaylist: new Map(), // playlistId, 'liked', or 'album:<id>' -> epochMs
+  recentAlbumsById: new Map(), // albumId -> compact album metadata for Recently Played
   moodAddedAt: new Map(), // playlistId -> epochMs (newly added moods float to front)
   activePlaylistId: null, // 'liked' or Spotify playlist id
   activePlaylistMeta: null,
@@ -122,6 +123,11 @@ const state = {
   queueDirtyFromUri: null,
   playNextQueue: [], // [{ id, track }]
   manualQueue: [], // [{ id, track }]
+  playingQueueUris: [], // ordered URIs of the active playback queue (playlist/album/artist/quick-play)
+  queueTab: 'upnext', // 'upnext' | 'history'
+  playHistory: [], // [{ uri, name, artists, artist_ids, album_name, album_id, album_art_url, album_thumb_url, duration_ms, played_at }]
+  availableDevices: [],
+  isLoadingDevices: false,
   playNextAnchorUri: null,
   playNextResumeUri: null,
   isAdvancingPlayNext: false,
@@ -134,10 +140,12 @@ const state = {
   viewMode: (localStorage.getItem('eurydice_view_mode') ?? localStorage.getItem('featherplay_view_mode')) === 'compact' ? 'compact' : 'list',
   theme: localStorage.getItem('eurydice_theme') || localStorage.getItem('featherplay_theme') || 'violet',
   mode: localStorage.getItem('eurydice_mode') === 'light' ? 'light' : 'dark',
+  ambientEffects: localStorage.getItem('eurydice_visual_style') !== 'minimal',
+  stageShowArt: localStorage.getItem('eurydice_stage_art') !== 'false',
   playbackShuffle: (localStorage.getItem('eurydice_playback_shuffle') ?? localStorage.getItem('featherplay_playback_shuffle')) === 'true',
-  repeatMode: ['off', 'context', 'track'].includes(localStorage.getItem('eurydice_repeat_mode'))
+  repeatMode: ['once', 'track'].includes(localStorage.getItem('eurydice_repeat_mode'))
     ? localStorage.getItem('eurydice_repeat_mode')
-    : 'off', // 'off' | 'context' | 'track'
+    : 'off', // 'off' | 'once' | 'track'
   trackFilter: '',
   playlistFilter: '',
   trackIndexByUri: new Map(),
@@ -151,6 +159,7 @@ const state = {
     is_playing: false,
     current_track_uri: null,
     current_track_meta: null,
+    sdk_next_tracks: [],
     position_ms: 0,
     duration_ms: 0,
     volume_percent: 80,
@@ -183,10 +192,27 @@ function indexTrack(track) {
 
 const PENDING_LIKES_KEY = 'eurydice_pending_likes_v1';
 const LAST_PLAYED_KEY = 'eurydice_last_played_v1';
+const RECENT_ALBUMS_KEY = 'eurydice_recent_albums_v1';
 const MOOD_ADDED_KEY = 'eurydice_mood_added_v1';
 const LAST_PLAYED_MAX_ENTRIES = 60;
 const LAST_PLAYED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const RECENTLY_PLAYED_SHELF_LIMIT = 10;
+
+function compactAlbumMeta(alb) {
+  if (!alb?.id || !alb?.name) return null;
+  const artistName =
+    alb.artist_name ||
+    (Array.isArray(alb.artists) ? alb.artists.filter(Boolean).join(', ') : '');
+  return {
+    id: alb.id,
+    name: alb.name,
+    image_url: alb.image_url || null,
+    release_date: alb.release_date || '',
+    album_type: alb.album_type || 'album',
+    artist_name: artistName || '',
+    total_tracks: Number(alb.total_tracks || 0),
+  };
+}
 
 function pruneLastPlayedMap() {
   const cutoff = Date.now() - LAST_PLAYED_MAX_AGE_MS;
@@ -195,11 +221,32 @@ function pruneLastPlayedMap() {
     .sort((a, b) => b[1] - a[1])
     .slice(0, LAST_PLAYED_MAX_ENTRIES);
   state.lastPlayedByPlaylist = new Map(fresh);
+  const keptAlbumIds = new Set(
+    fresh.filter(([k]) => k.startsWith('album:')).map(([k]) => k.slice(6))
+  );
+  for (const id of Array.from(state.recentAlbumsById.keys())) {
+    if (!keptAlbumIds.has(id)) state.recentAlbumsById.delete(id);
+  }
   return fresh;
 }
 
 function loadLastPlayedFromStorage() {
   state.lastPlayedByPlaylist.clear();
+  state.recentAlbumsById.clear();
+  try {
+    const rawAlbums = localStorage.getItem(RECENT_ALBUMS_KEY);
+    if (rawAlbums) {
+      const parsedAlbums = JSON.parse(rawAlbums);
+      if (parsedAlbums && typeof parsedAlbums === 'object') {
+        for (const [id, meta] of Object.entries(parsedAlbums)) {
+          const compact = compactAlbumMeta({ ...(meta || {}), id });
+          if (compact) state.recentAlbumsById.set(id, compact);
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed storage
+  }
   try {
     const raw = localStorage.getItem(LAST_PLAYED_KEY);
     if (!raw) return;
@@ -223,6 +270,10 @@ function saveLastPlayedToStorage() {
   try {
     const entries = pruneLastPlayedMap();
     localStorage.setItem(LAST_PLAYED_KEY, JSON.stringify(Object.fromEntries(entries)));
+    localStorage.setItem(
+      RECENT_ALBUMS_KEY,
+      JSON.stringify(Object.fromEntries(state.recentAlbumsById.entries()))
+    );
   } catch {
     // Ignore storage quota errors
   }
@@ -231,6 +282,43 @@ function saveLastPlayedToStorage() {
 function recordPlaylistPlayed(playlistId) {
   if (!playlistId) return;
   state.lastPlayedByPlaylist.set(playlistId, Date.now());
+  saveLastPlayedToStorage();
+}
+
+function resolveAlbumMetaForRecent(albumId, albumMeta = null) {
+  if (albumMeta?.id === albumId && albumMeta?.name) return compactAlbumMeta(albumMeta);
+  if (state.activeAlbum?.album?.id === albumId) return compactAlbumMeta(state.activeAlbum.album);
+  const cached = discogAlbumCache.get(albumId)?.album;
+  if (cached?.id === albumId) return compactAlbumMeta(cached);
+  const fromArtist = state.activeArtist?.albums?.find((a) => a.id === albumId);
+  if (fromArtist) {
+    return compactAlbumMeta({
+      ...fromArtist,
+      artist_name: fromArtist.artist_name || state.activeArtist?.artist?.name || '',
+    });
+  }
+  const existing = state.recentAlbumsById.get(albumId);
+  if (existing) return existing;
+  const curMeta = state.playback.current_track_meta;
+  if (curMeta?.album_id === albumId && curMeta?.album) {
+    return compactAlbumMeta({
+      id: albumId,
+      name: curMeta.album,
+      image_url: curMeta.image_url || null,
+      release_date: curMeta.release_date || '',
+      album_type: 'album',
+      artist_name: curMeta.artists || '',
+    });
+  }
+  return null;
+}
+
+function recordAlbumPlayed(albumId, albumMeta = null) {
+  if (!albumId) return;
+  const meta = resolveAlbumMetaForRecent(albumId, albumMeta);
+  if (!meta) return;
+  state.recentAlbumsById.set(albumId, meta);
+  state.lastPlayedByPlaylist.set(`album:${albumId}`, Date.now());
   saveLastPlayedToStorage();
 }
 
@@ -683,6 +771,7 @@ function enterBackgroundHibernate() {
   clearPageAmbient(els.playlistView, els.playlistHero);
   clearPageAmbient(els.albumView);
   clearPageAmbient(els.artistView);
+  if (els.discographyView) clearPageAmbient(els.discographyView);
   setShellVoidAmbient();
   ambientBannerSeq++;
   nowTintSeq++;
@@ -696,6 +785,7 @@ function enterBackgroundHibernate() {
     els.playerBar.classList.remove('has-now-tint', 'is-playing');
   }
   closeQueuePopover();
+  closeDevicesPopover();
   closeTrackContextMenu();
 
   // Keep only the currently playing track in the metadata index
@@ -729,6 +819,9 @@ function exitBackgroundHibernate() {
   renderMiniPillPlayState();
   if (els.playerBar) {
     els.playerBar.classList.toggle('is-playing', Boolean(state.playback.is_playing));
+  }
+  if (els.lyricsView) {
+    els.lyricsView.classList.toggle('is-playing', Boolean(state.playback.is_playing));
   }
   if (state.playback.volume_percent !== undefined) {
     els.volumeSlider.value = String(state.playback.volume_percent);
@@ -818,12 +911,14 @@ function handleVisibilityChange() {
 }
 
 let remotePollTimer = null;
+let remoteEmptyPollCount = 0;
 
 function isControllingRemote() {
   return Boolean(!sdkPlayer.isActiveDevice && state.playback.remote_device_id);
 }
 
 function stopRemotePlaybackPoll() {
+  remoteEmptyPollCount = 0;
   if (remotePollTimer !== null) {
     window.clearInterval(remotePollTimer);
     remotePollTimer = null;
@@ -850,6 +945,17 @@ async function syncRemotePlaybackState(silent = true, { forceCheck = false } = {
     const remote = await invoke('get_remote_playback_state');
     if (!forceCheck && sdkPlayer.isActiveDevice) return null;
     if (!remote) {
+      // Right after switching to a remote device (or on a transient Spotify 204 blip),
+      // keep the remote session alive briefly instead of flipping the pill back to Eurydice.
+      if (state.playback.remote_device_id) {
+        if (Date.now() - lastDeviceSwitchAt < 6000) {
+          return null;
+        }
+        remoteEmptyPollCount += 1;
+        if (remoteEmptyPollCount < 2) {
+          return null;
+        }
+      }
       if (!sdkPlayer.isActiveDevice) {
         applyPlaybackState({
           is_active_local: false,
@@ -864,6 +970,7 @@ async function syncRemotePlaybackState(silent = true, { forceCheck = false } = {
       stopRemotePlaybackPoll();
       return null;
     }
+    remoteEmptyPollCount = 0;
 
     // If the remote device reported by Spotify is actually Eurydice itself, let the SDK handle it
     if (sdkPlayer.deviceId && remote.device_id === sdkPlayer.deviceId) {
@@ -948,6 +1055,13 @@ const els = {
   moodsContent: document.getElementById('moods-content'),
   btnMoodsBack: document.getElementById('btn-moods-back'),
   lyricsView: document.getElementById('lyrics-view'),
+  stageArtCol: document.getElementById('stage-art-col'),
+  stageCover: document.getElementById('stage-cover'),
+  stageTitle: document.getElementById('stage-title'),
+  stageArtists: document.getElementById('stage-artists'),
+  stageAlbum: document.getElementById('stage-album'),
+  btnStageLike: document.getElementById('btn-stage-like'),
+  btnStageToggleArt: document.getElementById('btn-stage-toggle-art'),
   lyricsScroll: document.getElementById('lyrics-scroll'),
   lyricsBody: document.getElementById('lyrics-body'),
   lyricsOffsetGroup: document.getElementById('lyrics-offset-group'),
@@ -961,6 +1075,11 @@ const els = {
   searchView: document.getElementById('search-view'),
   artistView: document.getElementById('artist-view'),
   albumView: document.getElementById('album-view'),
+  discographyView: document.getElementById('discography-view'),
+  discographyContent: document.getElementById('discography-content'),
+  btnDiscogBack: document.getElementById('btn-discog-back'),
+  discogTopbarTitle: document.getElementById('discog-topbar-title'),
+  discogTopbarControls: document.getElementById('discog-topbar-controls'),
   btnArtistBack: document.getElementById('btn-artist-back'),
   artistContent: document.getElementById('artist-content'),
   btnAlbumBack: document.getElementById('btn-album-back'),
@@ -1031,6 +1150,10 @@ const els = {
   btnConnectPill: document.getElementById('btn-connect-pill'),
   connectIcon: document.getElementById('connect-icon'),
   connectLabel: document.getElementById('connect-label'),
+  devicesPopover: document.getElementById('devices-popover'),
+  devicesPopoverBody: document.getElementById('devices-popover-body'),
+  btnRefreshDevices: document.getElementById('btn-refresh-devices'),
+  btnCloseDevices: document.getElementById('btn-close-devices'),
   btnMute: document.getElementById('btn-mute'),
   iconVolOn: document.getElementById('icon-vol-on'),
   iconVolMuted: document.getElementById('icon-vol-muted'),
@@ -1142,8 +1265,43 @@ function applyColorMode(modeName) {
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-checked', String(isActive));
   });
-  if (changed && lastAmbientCoverArgs && ['playlist', 'album', 'artist', 'lyrics'].includes(state.activeView)) {
+  if (changed && state.ambientEffects && lastAmbientCoverArgs && ['playlist', 'album', 'artist', 'lyrics'].includes(state.activeView)) {
     applyPageAmbientCover(lastAmbientCoverArgs.imageUrl, lastAmbientCoverArgs.opts);
+  }
+}
+
+function applyVisualStyle(ambientOn) {
+  const next = Boolean(ambientOn);
+  const changed = state.ambientEffects !== next;
+  state.ambientEffects = next;
+  const styleName = next ? 'ambient' : 'minimal';
+  document.documentElement.dataset.visualStyle = styleName;
+  localStorage.setItem('eurydice_visual_style', styleName);
+  const toggle = document.getElementById('toggle-ambient-effects');
+  if (toggle) toggle.checked = next;
+  if (changed && next) {
+    if (lastAmbientCoverArgs && ['playlist', 'album', 'artist', 'lyrics'].includes(state.activeView)) {
+      applyPageAmbientCover(lastAmbientCoverArgs.imageUrl, lastAmbientCoverArgs.opts);
+    }
+    const track = state.playback.current_track_meta;
+    const artUrl = track?.album_art_url || null;
+    if (artUrl) {
+      const seq = ++nowTintSeq;
+      const applyPalette = (pal) => {
+        if (seq !== nowTintSeq || state.isHibernated || !state.ambientEffects) return;
+        if (pal && els.appShell) {
+          els.appShell.style.setProperty('--now-tint-a', pal.rgbA);
+          els.appShell.style.setProperty('--now-tint-b', pal.rgbB);
+          els.playerBar?.classList.add('has-now-tint');
+        }
+      };
+      const cachedPal = getCachedPreblur(artUrl, 'now-tint');
+      if (cachedPal) applyPalette(cachedPal);
+      else extractNowPlayingPalette(artUrl).then(applyPalette);
+    }
+    [els.settingsModal, els.mixesModal, els.addMixModal].forEach((d) => {
+      if (d && !d.classList.contains('hidden')) updateDrawerLighting(d);
+    });
   }
 }
 
@@ -1215,10 +1373,13 @@ async function init() {
   }
   applyTheme(state.theme);
   applyColorMode(state.mode);
+  applyVisualStyle(state.ambientEffects);
+  applyStageLayout();
   if (IS_TAURI) {
     setupFramelessWindowControls();
   }
   loadPendingLikesFromStorage();
+  state.playHistory = loadPlayHistoryFromStorage();
   loadLastPlayedFromStorage();
   loadMoodAddedFromStorage();
   bindEvents();
@@ -1429,6 +1590,7 @@ async function enterDemoMode() {
     is_playing: false,
     current_track_uri: null,
     current_track_meta: null,
+    sdk_next_tracks: [],
     position_ms: 0,
     duration_ms: 0,
     status_message: 'Built-in Web Audio Synth (Demo)',
@@ -1456,6 +1618,7 @@ function exitDemoMode() {
   state.serverLikedTracks = [];
   state.trackIndexByUri.clear();
   loadPendingLikesFromStorage();
+  state.playHistory = loadPlayHistoryFromStorage();
   loadLastPlayedFromStorage();
   renderPendingLikesUi();
   applyPlaybackState({
@@ -1464,6 +1627,7 @@ function exitDemoMode() {
     is_playing: false,
     current_track_uri: null,
     current_track_meta: null,
+    sdk_next_tracks: [],
     position_ms: 0,
     duration_ms: 0,
     status_message: 'Disconnected',
@@ -1684,6 +1848,11 @@ function getRecentlyPlayedPlaylists(limit = RECENTLY_PLAYED_SHELF_LIMIT) {
         track_count: likedCount,
         image_url: null,
       });
+      continue;
+    }
+    if (id.startsWith('album:')) {
+      const alb = state.recentAlbumsById.get(id.slice(6));
+      if (alb) items.push({ ...alb, isAlbum: true });
       continue;
     }
     const pl = byId.get(id);
@@ -2093,6 +2262,10 @@ function refreshRecentlyPlayedShelfInPlace() {
     existing?.remove();
     return;
   }
+  const nextKey = recentlyPlayed.map((p) => (p.isAlbum ? `album:${p.id}` : p.id)).join(',');
+  if (existing && existing.dataset.recentKey === nextKey) {
+    return;
+  }
   const fresh = buildHomeShelfSection('Recently Played', recentlyPlayed, 'recent');
   if (existing) {
     existing.replaceWith(fresh);
@@ -2105,10 +2278,111 @@ function refreshRecentlyPlayedShelfInPlace() {
   }
 }
 
+/**
+ * Smart diagonal & edge-aware touchpad/wheel handler for horizontal `.home-shelf` rows.
+ * - Slightly prioritizes vertical scrolling over horizontal (horizontal requires |dx| > |dy| * 1.35).
+ * - If a new gesture (after a >120ms pause) starts while already at the left/right boundary
+ *   and scrolls further past that edge diagonally (|dy| >= 0.5), routes cleanly to vertical page scroll.
+ * - Within one continuous horizontal swipe, hitting the left/right boundary stops cleanly without
+ *   suddenly jerking the page vertically.
+ */
+function attachShelfWheelHandler(shelf) {
+  let axis = null; // 'x' | 'y' | null
+  let lastTs = 0;
+  let startTs = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let startedAtLeft = false;
+  let startedAtRight = false;
+  let hasOverflow = false;
+
+  shelf.addEventListener(
+    'wheel',
+    (e) => {
+      if (!shelf.classList.contains('home-shelf')) return;
+      if (e.ctrlKey || e.shiftKey || e.defaultPrevented) return;
+
+      const mult = e.deltaMode === 1 ? 28 : e.deltaMode === 2 ? 240 : 1;
+      const dx = e.deltaX * mult;
+      const dy = e.deltaY * mult;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (absX < 0.1 && absY < 0.1) return;
+
+      const now = performance.now();
+      const isNewGesture = now - lastTs > 120;
+      lastTs = now;
+
+      if (isNewGesture) {
+        const maxScroll = Math.max(0, shelf.scrollWidth - shelf.clientWidth);
+        hasOverflow = maxScroll > 1;
+        startedAtLeft = shelf.scrollLeft <= 1;
+        startedAtRight = shelf.scrollLeft >= maxScroll - 1;
+        axis = null;
+        startTs = now;
+        sumX = 0;
+        sumY = 0;
+      }
+
+      sumX += absX;
+      sumY += absY;
+
+      // Pure vertical wheel (no horizontal component) while not locked horizontal:
+      // let Chromium handle native smooth vertical scrolling untouched.
+      if (axis !== 'x' && absX < 0.5) {
+        axis = 'y';
+        return;
+      }
+
+      const vParent = shelf.closest('.subview-scroll, .search-results-area');
+      const pushingPastStartEdge =
+        !hasOverflow || (startedAtLeft && dx < 0) || (startedAtRight && dx > 0);
+
+      if (axis === null) {
+        if (pushingPastStartEdge) {
+          // Started at the edge and pushing further out: scroll vertically only if diagonal
+          if (absY >= 0.5 || sumY >= 0.5) {
+            axis = 'y';
+          } else {
+            if (now - startTs > 35) axis = 'x';
+            e.preventDefault();
+            return;
+          }
+        } else if (absY < 0.5 && sumY < 0.5) {
+          axis = 'x';
+        } else {
+          // Diagonal scroll while shelf can move horizontally: slightly prioritize vertical
+          axis = sumX > sumY * 1.35 ? 'x' : 'y';
+        }
+      } else if (axis === 'x' && now - startTs <= 35) {
+        // Brief touchdown grace window so 1-frame trackpad jitter doesn't mis-lock horizontal
+        if (pushingPastStartEdge && absY >= 0.5) {
+          axis = 'y';
+        } else if (sumY > 0.5 && sumX <= sumY * 1.35) {
+          axis = 'y';
+        }
+      }
+
+      e.preventDefault();
+      if (axis === 'y') {
+        if (vParent && absY > 0) {
+          vParent.scrollTop += dy;
+        }
+      } else if (absX > 0) {
+        shelf.scrollLeft += dx;
+      }
+    },
+    { passive: false }
+  );
+}
+
 function buildHomeShelfSection(title, items, kind, extraActionEl = null, onTitleClick = null) {
   const section = document.createElement('section');
   section.className = 'home-section';
   section.dataset.shelfKind = kind;
+  if (kind === 'recent') {
+    section.dataset.recentKey = items.map((p) => (p.isAlbum ? `album:${p.id}` : p.id)).join(',');
+  }
 
   const head = document.createElement('div');
   head.className = 'home-section-head';
@@ -2152,7 +2426,10 @@ function buildHomeShelfSection(title, items, kind, extraActionEl = null, onTitle
 
   const shelf = document.createElement('div');
   shelf.className = 'home-shelf';
-  items.forEach((pl) => shelf.appendChild(buildHomePlaylistCard(pl, kind)));
+  attachShelfWheelHandler(shelf);
+  items.forEach((item) =>
+    shelf.appendChild(item.isAlbum ? buildAlbumCard(item, { showArtist: true }) : buildHomePlaylistCard(item, kind))
+  );
 
   const updateArrows = () => {
     const maxScroll = Math.max(0, shelf.scrollWidth - shelf.clientWidth);
@@ -2198,6 +2475,25 @@ function buildHomeShelfSection(title, items, kind, extraActionEl = null, onTitle
 const ICON_QUICK_PLAY_SVG = `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.86-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" /></svg>`;
 const ICON_QUICK_PAUSE_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>`;
 
+function updateAlbumCardPlayStates(root) {
+  if (!root) return;
+  const activeAlbId =
+    state.playingContext?.type === 'album' && state.playback.is_playing
+      ? state.playingContext.id
+      : null;
+  root.querySelectorAll('.album-card[data-album-id]').forEach((card) => {
+    const btn = card.querySelector('.mix-quick-play');
+    if (!btn) return;
+    const isPlayingHere = Boolean(activeAlbId && card.dataset.albumId === activeAlbId);
+    const wasPlaying = btn.dataset.playing === 'true';
+    if (isPlayingHere === wasPlaying) return;
+    btn.dataset.playing = String(isPlayingHere);
+    btn.innerHTML = isPlayingHere ? ICON_QUICK_PAUSE_SVG : ICON_QUICK_PLAY_SVG;
+    const label = card.dataset.displayName || 'album';
+    btn.setAttribute('aria-label', `${isPlayingHere ? 'Pause' : 'Play'} ${label}`);
+  });
+}
+
 function updateHomeCardPlayStates() {
   const root = state.activeView === 'moods' ? els.moodsContent : els.homeContent;
   if (!root) return;
@@ -2216,6 +2512,7 @@ function updateHomeCardPlayStates() {
     const label = card.dataset.displayName || 'playlist';
     btn.setAttribute('aria-label', `${isPlayingHere ? 'Pause' : 'Play'} ${label}`);
   });
+  updateAlbumCardPlayStates(root);
 }
 
 const SEARCH_NOTE_SVG =
@@ -2383,6 +2680,73 @@ function renderSidebarPlaylists() {
   }
 
   els.playlistList.appendChild(frag);
+}
+
+async function quickPlayAlbum(alb) {
+  if (!alb?.id) return;
+
+  if (
+    state.playingContext?.type === 'album' &&
+    state.playingContext.id === alb.id &&
+    state.playback.current_track_uri
+  ) {
+    try {
+      await smartTogglePlay();
+    } catch (err) {
+      showToast(`${err}`, 'error');
+    }
+    return;
+  }
+
+  try {
+    let detail = discogAlbumCache.get(alb.id);
+    if (!detail) {
+      detail = await invoke('get_album_detail', { albumId: alb.id });
+      if (detail?.tracks) {
+        while (discogAlbumCache.size >= DISCOG_CACHE_MAX) {
+          const firstKey = discogAlbumCache.keys().next().value;
+          if (!firstKey) break;
+          discogAlbumCache.delete(firstKey);
+        }
+        discogAlbumCache.set(alb.id, detail);
+      }
+    }
+    const tracks = detail?.tracks || [];
+    if (tracks.length === 0) {
+      showToast('No playable tracks found in this album.', 'error');
+      return;
+    }
+
+    for (const t of tracks) indexTrack(t);
+    const ordered = state.playbackShuffle ? fisherYatesShuffle(tracks) : tracks;
+    const uris = ordered.map((t) => t.uri);
+    const first = ordered[0];
+    const albumMeta = detail?.album
+      ? { ...alb, ...detail.album }
+      : { ...alb, artist_name: alb.artist_name || state.activeArtist?.artist?.name || '' };
+
+    await playTrackUris(uris, 0, 0);
+    setPlayingContext({ type: 'album', id: alb.id, album: albumMeta });
+    if (first) {
+      applyPlaybackState({
+        current_track_uri: first.uri,
+        current_track_meta: first,
+        duration_ms: first.duration_ms,
+        position_ms: 0,
+        is_playing: true,
+      });
+    }
+    if (state.activeView === 'home') {
+      refreshRecentlyPlayedShelfInPlace();
+      updateHomeCardPlayStates();
+    } else if (state.activeView === 'artist') {
+      updateAlbumCardPlayStates(els.artistContent);
+    } else if (state.activeView === 'discography') {
+      updateAlbumCardPlayStates(els.discographyContent);
+    }
+  } catch (err) {
+    showToast(`Playback failed: ${err}`, 'error');
+  }
 }
 
 async function quickPlayPlaylistFromHome(pl) {
@@ -2741,12 +3105,10 @@ let lastAmbientCoverArgs = null;
 let nowTintSeq = 0;
 let lastNowArtUrl = null;
 let lastRenderedView = null;
-let lastPlaylistParallax = 0;
-let lastAlbumParallax = 0;
-let lastArtistParallax = 0;
 let artistPopularExpanded = false;
 let artistLikedExpanded = false;
 let artistDiscogTab = 'all';
+let artistDiscogExpanded = false;
 
 function formatCssUrl(url) {
   return `url("${String(url).replace(/"/g, '\\"')}")`;
@@ -2776,7 +3138,6 @@ function clearPageAmbient(viewEl, heroEl = null, { isLiked = false } = {}) {
     heroEl.classList.toggle('is-liked-banner', Boolean(isLiked));
   }
   if (viewEl) {
-    viewEl.style.removeProperty('--page-banner-img');
     viewEl.style.removeProperty('--page-tint-rgb');
     viewEl.classList.remove('has-page-banner', 'is-raw-banner');
     if (viewEl === els.playlistView) {
@@ -2805,10 +3166,11 @@ function preblurCoverArt(imageUrl) {
 
   const key = `${modeKey}|${imageUrl}`;
   const fetchUrl = gpu
-    ? toMediumCover(imageUrl) || imageUrl
+    ? imageUrl
     : toSmallThumb(imageUrl) || imageUrl;
 
   return new Promise((resolve) => {
+    let triedNativeProxy = false;
     const img = new Image();
     if (!fetchUrl.startsWith('data:')) {
       img.crossOrigin = 'anonymous';
@@ -2819,10 +3181,10 @@ function preblurCoverArt(imageUrl) {
       img.onerror = null;
       let canvas = null;
       try {
-        // GPU mode renders a detailed 192x192 soft-focus banner so artwork textures/shapes show
-        // through; software mode uses an ultra-light 28x28 color wash.
-        const size = gpu ? 192 : 28;
-        const pad = gpu ? 18 : 4;
+        // Render a crisp offscreen soft-focus banner (~18-22px equivalent screen blur) so artwork
+        // hides upscaled pixelation cleanly without turning to soup in either GPU or software mode.
+        const size = gpu ? 384 : 256;
+        const pad = gpu ? 24 : 18;
         canvas = document.createElement('canvas');
         canvas.width = size;
         canvas.height = size;
@@ -2835,17 +3197,17 @@ function preblurCoverArt(imageUrl) {
         ctx.fillRect(0, 0, size, size);
         ctx.filter = isLight
           ? gpu
-            ? 'blur(3px) saturate(1.26) brightness(1.06)'
-            : 'blur(2.5px) saturate(1.34) brightness(1.08)'
+            ? 'blur(4.5px) saturate(1.26) brightness(1.06)'
+            : 'blur(3.2px) saturate(1.28) brightness(1.06)'
           : gpu
-            ? 'blur(3px) saturate(1.42) brightness(0.68)'
-            : 'blur(2.5px) saturate(1.55) brightness(0.52)';
+            ? 'blur(4.5px) saturate(1.40) brightness(0.68)'
+            : 'blur(3.2px) saturate(1.42) brightness(0.62)';
         ctx.drawImage(img, -pad, -pad, size + pad * 2, size + pad * 2);
 
-        // Compute average cover tint RGB (strided on 192x192 for <0.05 ms)
-        const margin = gpu ? 24 : 4;
+        // Compute average cover tint RGB (strided for <0.05 ms)
+        const margin = gpu ? 48 : 32;
         const pixels = ctx.getImageData(margin, margin, size - margin * 2, size - margin * 2).data;
-        const step = gpu ? 32 : 4;
+        const step = gpu ? 128 : 64;
         let rSum = 0;
         let gSum = 0;
         let bSum = 0;
@@ -2858,7 +3220,7 @@ function preblurCoverArt(imageUrl) {
         }
         const tintRgb = `${Math.round(rSum / count)}, ${Math.round(gSum / count)}, ${Math.round(bSum / count)}`;
 
-        const result = { dataUrl: canvas.toDataURL('image/jpeg', gpu ? 0.82 : 0.78), tintRgb };
+        const result = { dataUrl: canvas.toDataURL('image/jpeg', gpu ? 0.85 : 0.78), tintRgb };
         setPreblurCache(key, result);
         resolve(result);
       } catch {
@@ -2874,6 +3236,28 @@ function preblurCoverArt(imageUrl) {
       }
     };
     img.onerror = () => {
+      // Non-CORS Spotify mix CDNs (e.g. dailymix-images.scdn.co) fail crossOrigin img load.
+      // On Desktop, fetch once via Rust so we can pre-blur offscreen (zero live CSS blur lag).
+      if (IS_TAURI && !triedNativeProxy && fetchUrl.startsWith('https://')) {
+        triedNativeProxy = true;
+        invoke('fetch_image_data_url', { url: fetchUrl })
+          .then((dataUrl) => {
+            if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+              img.removeAttribute('crossorigin');
+              img.src = dataUrl;
+            } else {
+              img.onload = null;
+              img.onerror = null;
+              resolve({ dataUrl: fetchUrl, tintRgb: null, isRaw: true });
+            }
+          })
+          .catch(() => {
+            img.onload = null;
+            img.onerror = null;
+            resolve({ dataUrl: fetchUrl, tintRgb: null, isRaw: true });
+          });
+        return;
+      }
       img.onload = null;
       img.onerror = null;
       img.src = '';
@@ -2903,7 +3287,7 @@ function extractNowPlayingPalette(imageUrl) {
       img.onerror = null;
       let canvas = null;
       try {
-        const size = 16;
+        const size = 24;
         canvas = document.createElement('canvas');
         canvas.width = size;
         canvas.height = size;
@@ -2912,26 +3296,71 @@ function extractNowPlayingPalette(imageUrl) {
           resolve(null);
           return;
         }
-        ctx.filter = 'saturate(1.45) brightness(0.95)';
+        ctx.filter = 'saturate(1.35)';
         ctx.drawImage(img, 0, 0, size, size);
         const data = ctx.getImageData(0, 0, size, size).data;
 
-        let rA = 0, gA = 0, bA = 0, cA = 0;
-        let rB = 0, gB = 0, bB = 0, cB = 0;
-        for (let y = 0; y < size; y++) {
-          for (let x = 0; x < size; x++) {
-            const idx = (y * size + x) * 4;
-            if (x < size / 2) {
-              rA += data[idx]; gA += data[idx + 1]; bA += data[idx + 2]; cA++;
-            } else {
-              rB += data[idx]; gB += data[idx + 1]; bB += data[idx + 2]; cB++;
-            }
-          }
+        // 12 hue buckets (30deg each) weighted by saturation^2 so white/black/grey backgrounds
+        // never wash out an album's real signature colors into muddy grey.
+        const buckets = Array.from({ length: 12 }, () => ({ r: 0, g: 0, b: 0, w: 0 }));
+        let fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackC = 0;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          fallbackR += r;
+          fallbackG += g;
+          fallbackB += b;
+          fallbackC++;
+
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const delta = max - min;
+          if (delta < 24 || max < 28 || min > 230) continue;
+
+          const sat = delta / Math.max(1, max);
+          const lum = (max + min) / 510; // 0..1
+          const midWeight = 1 - Math.abs(lum - 0.52) * 1.1;
+          const weight = sat * sat * Math.max(0.2, midWeight) * (delta / 255);
+
+          let hue = 0;
+          if (max === r) hue = ((g - b) / delta) % 6;
+          else if (max === g) hue = (b - r) / delta + 2;
+          else hue = (r - g) / delta + 4;
+          hue = ((hue * 60) + 360) % 360;
+          const bi = Math.min(11, Math.floor(hue / 30));
+
+          buckets[bi].r += r * weight;
+          buckets[bi].g += g * weight;
+          buckets[bi].b += b * weight;
+          buckets[bi].w += weight;
         }
-        const palette = {
-          rgbA: `${Math.round(rA / cA)}, ${Math.round(gA / cA)}, ${Math.round(bA / cA)}`,
-          rgbB: `${Math.round(rB / cB)}, ${Math.round(gB / cB)}, ${Math.round(bB / cB)}`,
-        };
+
+        const ranked = buckets
+          .map((bk, idx) => ({ ...bk, idx }))
+          .filter((bk) => bk.w > 0.05)
+          .sort((a, b) => b.w - a.w);
+
+        const toRgb = (bk) =>
+          `${Math.round(bk.r / bk.w)}, ${Math.round(bk.g / bk.w)}, ${Math.round(bk.b / bk.w)}`;
+
+        let rgbA;
+        let rgbB;
+        if (ranked.length > 0) {
+          rgbA = toRgb(ranked[0]);
+          const distinct = ranked.find((bk) => {
+            const diff = Math.abs(bk.idx - ranked[0].idx);
+            return Math.min(diff, 12 - diff) >= 2;
+          });
+          rgbB = distinct ? toRgb(distinct) : rgbA;
+        } else {
+          const avg = `${Math.round(fallbackR / Math.max(1, fallbackC))}, ${Math.round(fallbackG / Math.max(1, fallbackC))}, ${Math.round(fallbackB / Math.max(1, fallbackC))}`;
+          rgbA = avg;
+          rgbB = avg;
+        }
+
+        const palette = { rgbA, rgbB };
         setPreblurCache(key, palette);
         resolve(palette);
       } catch {
@@ -2982,6 +3411,7 @@ function setShellVoidAmbient({ bannerVal = null, tintRgb = null, isLiked = false
 
 function applyPageAmbientCover(imageUrl, { targetView, heroEl }) {
   lastAmbientCoverArgs = { imageUrl, opts: { targetView, heroEl } };
+  if (!state.ambientEffects) return;
   const seq = ++ambientBannerSeq;
   const applyVal = (result) => {
     if (seq !== ambientBannerSeq || state.isHibernated) return;
@@ -2996,7 +3426,6 @@ function applyPageAmbientCover(imageUrl, { targetView, heroEl }) {
       heroEl.classList.remove('is-liked-banner');
     }
     if (targetView) {
-      targetView.style.setProperty('--page-banner-img', bannerVal);
       if (result.tintRgb) {
         targetView.style.setProperty('--page-tint-rgb', result.tintRgb);
       } else {
@@ -3158,8 +3587,6 @@ function renderTrackList(resetScroll = false) {
     }
     if (els.playlistView) {
       els.playlistView.classList.remove('is-scrolled');
-      els.playlistView.style.setProperty('--banner-parallax', '0px');
-      lastPlaylistParallax = 0;
     }
   }
   state.virtualRangeKey = '';
@@ -3586,8 +4013,12 @@ async function ensureDeviceId() {
 }
 
 async function playTrackUris(uris, startIndex, seekToMs = 0) {
+  lastManualTrackSwitchAt = Date.now();
   state.queueOutOfSync = false;
   state.queueDirtyFromUri = null;
+  if (Array.isArray(uris) && uris.length > 0) {
+    state.playingQueueUris = [...uris];
+  }
   if (!state.isAdvancingPlayNext && state.playNextQueue.length > 0) {
     const startedUri = uris[startIndex] || uris[0] || null;
     state.playNextAnchorUri = startedUri;
@@ -3596,6 +4027,7 @@ async function playTrackUris(uris, startIndex, seekToMs = 0) {
 
   if (state.isDemoMode && demoSynth) {
     await demoSynth.playQueue(uris, startIndex, seekToMs);
+    demoSynth.setRepeatMode(state.repeatMode);
     return;
   }
 
@@ -3616,6 +4048,13 @@ async function playTrackUris(uris, startIndex, seekToMs = 0) {
       startIndex,
       seekToMs,
     });
+    if (state.repeatMode === 'once' || state.repeatMode === 'track') {
+      window.setTimeout(() => {
+        if (state.repeatMode === 'once' || state.repeatMode === 'track') {
+          syncRepeatModeToSpotify('track');
+        }
+      }, 380);
+    }
     window.setTimeout(() => syncRemotePlaybackState(true, { forceCheck: true }), 600);
     return;
   }
@@ -3628,9 +4067,20 @@ async function playTrackUris(uris, startIndex, seekToMs = 0) {
     startIndex,
     seekToMs,
   });
+  // Spotify resets repeat_mode to off whenever starting a uris: [...] queue — re-apply Repeat Song
+  if (state.repeatMode === 'once' || state.repeatMode === 'track') {
+    window.setTimeout(() => {
+      if (state.repeatMode === 'once' || state.repeatMode === 'track') {
+        syncRepeatModeToSpotify('track');
+      }
+    }, 380);
+  }
 }
 
 async function smartTogglePlay() {
+  if (state.playback.is_playing) {
+    lastManualPauseAt = Date.now();
+  }
   if (state.isDemoMode && demoSynth) {
     const toggled = await demoSynth.togglePlay();
     if (!toggled) {
@@ -3683,6 +4133,7 @@ async function smartTogglePlay() {
 }
 
 async function smartNextTrack() {
+  lastManualTrackSwitchAt = Date.now();
   if (state.playNextQueue.length > 0) {
     await playNextQueuedItem();
     return;
@@ -3720,6 +4171,7 @@ async function smartNextTrack() {
 }
 
 async function smartPrevTrack() {
+  lastManualTrackSwitchAt = Date.now();
   if (state.queueOutOfSync && (state.playback.position_ms || 0) <= 3000) {
     await playAdjacentFromCurrentOrder(-1);
     return;
@@ -3746,6 +4198,7 @@ async function smartPrevTrack() {
 }
 
 async function smartSeek(pos) {
+  lastManualSeekAt = Date.now();
   if (state.isDemoMode && demoSynth) {
     await demoSynth.seek(pos);
     return;
@@ -3767,6 +4220,7 @@ async function smartSeek(pos) {
 }
 
 async function smartPause() {
+  lastManualPauseAt = Date.now();
   if (state.isDemoMode && demoSynth) {
     if (demoSynth.isPlaying) await demoSynth.togglePlay();
     return;
@@ -3808,6 +4262,8 @@ function setPlayingContext(ctx) {
   state.playingContext = ctx || null;
   if (ctx?.type === 'playlist' && ctx.id) {
     recordPlaylistPlayed(ctx.id);
+  } else if (ctx?.type === 'album' && ctx.id) {
+    recordAlbumPlayed(ctx.id, ctx.album || null);
   }
   if (els.playerNow) {
     els.playerNow.classList.toggle('has-context', Boolean(state.playingContext || state.activePlaylistId));
@@ -3950,6 +4406,7 @@ function updateViewVisibility() {
   els.playlistView.classList.toggle('hidden', v !== 'playlist');
   els.searchView.classList.toggle('hidden', v !== 'search');
   els.artistView.classList.toggle('hidden', v !== 'artist');
+  if (els.discographyView) els.discographyView.classList.toggle('hidden', v !== 'discography');
   els.albumView.classList.toggle('hidden', v !== 'album');
 
   if (viewChanged && isGpuVisualMode()) {
@@ -3960,6 +4417,7 @@ function updateViewVisibility() {
       playlist: els.playlistView,
       search: els.searchView,
       artist: els.artistView,
+      discography: els.discographyView,
       album: els.albumView,
     };
     const activeEl = viewMap[v];
@@ -4006,6 +4464,13 @@ function updateViewVisibility() {
   }
   if (v !== 'artist' && els.artistView) {
     clearPageAmbient(els.artistView);
+  }
+  if (v !== 'discography') {
+    disconnectDiscogObserver();
+    if (els.discographyContent && els.discographyContent.childElementCount > 0) {
+      els.discographyContent.innerHTML = '';
+    }
+    if (els.discographyView) clearPageAmbient(els.discographyView);
   }
   if (v !== 'album' && els.albumContent.childElementCount > 0) {
     els.albumContent.innerHTML = '';
@@ -4057,7 +4522,11 @@ function captureNavSnapshot() {
   return {
     view: state.activeView || 'home',
     playlistId: state.activeView === 'playlist' ? state.activePlaylistId : null,
-    artistId: state.activeView === 'artist' ? state.activeArtist?.artist?.id || null : null,
+    artistId:
+      state.activeView === 'artist' || state.activeView === 'discography'
+        ? state.activeArtist?.artist?.id || null
+        : null,
+    discogTab: state.activeView === 'discography' ? artistDiscogTab : null,
     albumId: state.activeView === 'album' ? state.activeAlbum?.album?.id || null : null,
     searchQuery: state.activeView === 'search' ? state.searchQuery || '' : '',
     searchTab: state.activeView === 'search' ? state.searchTab || 'all' : 'all',
@@ -4070,6 +4539,7 @@ function isSameNavSnapshot(a, b) {
     a.view === b.view &&
     a.playlistId === b.playlistId &&
     a.artistId === b.artistId &&
+    a.discogTab === b.discogTab &&
     a.albumId === b.albumId &&
     a.searchQuery === b.searchQuery &&
     a.searchTab === b.searchTab
@@ -4092,6 +4562,12 @@ function restoreNavSnapshot(snap) {
   }
   if (snap.view === 'artist' && snap.artistId) {
     openArtistPage(snap.artistId, false);
+  } else if (snap.view === 'discography' && snap.artistId) {
+    if (state.activeArtist?.artist?.id === snap.artistId) {
+      openDiscographyPage(state.activeArtist, snap.discogTab || artistDiscogTab, false);
+    } else {
+      openArtistPage(snap.artistId, false);
+    }
   } else if (snap.view === 'album' && snap.albumId) {
     openAlbumPage(snap.albumId, false);
   } else if (snap.view === 'playlist') {
@@ -4161,6 +4637,7 @@ async function openArtistPage(artistId, recordHistory = true) {
   artistPopularExpanded = false;
   artistLikedExpanded = false;
   artistDiscogTab = 'all';
+  artistDiscogExpanded = false;
   state.activeView = 'artist';
   updateViewVisibility();
   renderSidebarPlaylists();
@@ -4228,10 +4705,6 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
   els.artistContent.innerHTML = '';
   if (!preserveScroll) {
     els.artistContent.scrollTop = 0;
-    if (els.artistView) {
-      els.artistView.style.setProperty('--banner-parallax', '0px');
-      lastArtistParallax = 0;
-    }
   }
   const frag = document.createDocumentFragment();
 
@@ -4493,35 +4966,71 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
     }
   }
 
-  // Discography with All / Albums / Singles & EPs filter pills
+  // Discography — clean horizontal scrollable shelf + "Show all" inline grid toggle below to the right,
+  // while clicking "Discography ›" opens the dedicated Spotify-style Discography page with songs.
   const onlyAlbums = albums.filter((a) => (a.album_type || '').toLowerCase() === 'album');
   const onlySingles = albums.filter((a) => (a.album_type || '').toLowerCase() !== 'album');
 
   const discHead = document.createElement('div');
   discHead.className = 'artist-section-head artist-discog-head';
-  const discTitle = document.createElement('h2');
-  discTitle.className = 'subview-section-title';
-  discTitle.textContent = 'Discography';
-  discHead.appendChild(discTitle);
 
-  const discGrid = document.createElement('div');
-  discGrid.className = 'card-grid';
+  const discTitleBtn = document.createElement('button');
+  discTitleBtn.type = 'button';
+  discTitleBtn.className = 'home-section-link';
+  discTitleBtn.dataset.tooltip = 'Open full Discography with songs';
+  discTitleBtn.innerHTML = `
+    <span>Discography</span>
+    <span class="section-link-count">${albums.length}</span>
+    <svg class="section-link-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+  `;
+  discTitleBtn.addEventListener('click', () => openDiscographyPage(detail, artistDiscogTab, true));
+  discHead.appendChild(discTitleBtn);
 
-  const renderDiscogGrid = (tab) => {
+  const discContainer = document.createElement('div');
+  attachShelfWheelHandler(discContainer);
+  const discFooter = document.createElement('div');
+  discFooter.className = 'artist-discog-footer';
+  const toggleDumpBtn = document.createElement('button');
+  toggleDumpBtn.type = 'button';
+  toggleDumpBtn.className = 'btn btn-ghost btn-xs';
+  discFooter.appendChild(toggleDumpBtn);
+
+  const renderDiscogSection = (tab) => {
     artistDiscogTab = tab;
-    discGrid.innerHTML = '';
+    discContainer.innerHTML = '';
     const subset = tab === 'albums' ? onlyAlbums : tab === 'singles' ? onlySingles : albums;
     if (subset.length === 0) {
+      discContainer.className = '';
       const p = document.createElement('p');
       p.className = 'empty-hint';
       p.textContent = 'No releases in this category.';
-      discGrid.appendChild(p);
+      discContainer.appendChild(p);
+      discFooter.classList.add('hidden');
       return;
     }
-    for (const alb of subset) {
-      discGrid.appendChild(buildAlbumCard(alb));
+
+    if (artistDiscogExpanded) {
+      discContainer.className = 'card-grid artist-discog-grid';
+      for (const alb of subset) {
+        discContainer.appendChild(buildAlbumCard(alb));
+      }
+      toggleDumpBtn.textContent = 'Show less';
+      discFooter.classList.toggle('hidden', subset.length <= 6);
+    } else {
+      discContainer.className = 'home-shelf artist-discog-shelf';
+      discContainer.scrollLeft = 0;
+      for (const alb of subset) {
+        discContainer.appendChild(buildAlbumCard(alb));
+      }
+      toggleDumpBtn.textContent = `Show all (${subset.length})`;
+      discFooter.classList.toggle('hidden', subset.length <= 5);
     }
   };
+
+  toggleDumpBtn.addEventListener('click', () => {
+    artistDiscogExpanded = !artistDiscogExpanded;
+    renderDiscogSection(artistDiscogTab);
+  });
 
   if (albums.length > 0 && onlyAlbums.length > 0 && onlySingles.length > 0) {
     const tabsWrap = document.createElement('div');
@@ -4539,7 +5048,7 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
       btn.addEventListener('click', () => {
         tabsWrap.querySelectorAll('.artist-discog-tab').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
-        renderDiscogGrid(t.id);
+        renderDiscogSection(t.id);
       });
       tabsWrap.appendChild(btn);
     }
@@ -4553,8 +5062,8 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
     p.textContent = 'No albums or singles found.';
     body.appendChild(p);
   } else {
-    renderDiscogGrid(artistDiscogTab);
-    body.appendChild(discGrid);
+    renderDiscogSection(artistDiscogTab);
+    body.append(discContainer, discFooter);
   }
 
   frag.appendChild(body);
@@ -4562,6 +5071,421 @@ function renderArtistPage(detail, { preserveScroll = false } = {}) {
   if (preserveScroll) {
     els.artistContent.scrollTop = prevScroll;
   }
+  els.artistContent.classList.toggle('is-scrolled', els.artistContent.scrollTop > 6);
+}
+
+// ============================================================================
+// Dedicated Spotify-Style Artist Discography Page (Songs List + Grid View)
+// ============================================================================
+let discogViewMode = 'list'; // 'list' (with songs) | 'grid'
+let discogObserver = null;
+let discogRenderSeq = 0;
+const discogAlbumCache = new Map(); // albumId -> AlbumDetail
+const DISCOG_CACHE_MAX = 60;
+const discogFetchQueue = [];
+let discogInFlight = 0;
+
+function disconnectDiscogObserver() {
+  discogRenderSeq += 1;
+  discogFetchQueue.length = 0;
+  if (discogObserver) {
+    discogObserver.disconnect();
+    discogObserver = null;
+  }
+}
+
+function enqueueDiscogAlbumLoad(albumId, onLoaded, seq) {
+  if (discogAlbumCache.has(albumId)) {
+    onLoaded(discogAlbumCache.get(albumId));
+    return;
+  }
+  discogFetchQueue.push({ albumId, onLoaded, seq });
+  drainDiscogFetchQueue();
+}
+
+function drainDiscogFetchQueue() {
+  while (discogInFlight < 2 && discogFetchQueue.length > 0) {
+    const job = discogFetchQueue.shift();
+    if (!job || job.seq !== discogRenderSeq) continue;
+    if (discogAlbumCache.has(job.albumId)) {
+      job.onLoaded(discogAlbumCache.get(job.albumId));
+      continue;
+    }
+    discogInFlight += 1;
+    invoke('get_album_detail', { albumId: job.albumId })
+      .then((detail) => {
+        if (detail?.tracks) {
+          for (const t of detail.tracks) indexTrack(t);
+        }
+        while (discogAlbumCache.size >= DISCOG_CACHE_MAX) {
+          const firstKey = discogAlbumCache.keys().next().value;
+          if (!firstKey) break;
+          discogAlbumCache.delete(firstKey);
+        }
+        discogAlbumCache.set(job.albumId, detail);
+        if (job.seq === discogRenderSeq) {
+          job.onLoaded(detail);
+        }
+      })
+      .catch((err) => {
+        if (job.seq === discogRenderSeq) {
+          job.onLoaded(null, err);
+        }
+      })
+      .finally(() => {
+        discogInFlight = Math.max(0, discogInFlight - 1);
+        drainDiscogFetchQueue();
+      });
+  }
+}
+
+function openDiscographyPage(detail, initialTab = 'all', recordHistory = true) {
+  if (!detail?.artist) return;
+  if (recordHistory) pushNavSnapshot();
+  state.activeArtist = detail;
+  artistDiscogTab = initialTab || 'all';
+  state.activeView = 'discography';
+  updateViewVisibility();
+  renderSidebarPlaylists();
+  renderDiscographyPage(detail);
+}
+
+function renderDiscographyPage(detail) {
+  if (!els.discographyContent || !detail?.artist) return;
+  disconnectDiscogObserver();
+  const seq = discogRenderSeq;
+  const { artist, albums = [] } = detail;
+  const onlyAlbums = albums.filter((a) => (a.album_type || '').toLowerCase() === 'album');
+  const onlySingles = albums.filter((a) => (a.album_type || '').toLowerCase() !== 'album');
+
+  if (els.btnDiscogBack) {
+    els.btnDiscogBack.textContent = `← ${artist.name}`;
+  }
+  if (els.discogTopbarTitle) {
+    els.discogTopbarTitle.textContent = 'Discography';
+  }
+  if (artist.image_url) {
+    applyPageAmbientCover(artist.image_url, {
+      targetView: els.discographyView,
+      heroEl: null,
+    });
+  } else if (els.discographyView) {
+    clearPageAmbient(els.discographyView);
+  }
+
+  if (els.discogTopbarControls) {
+    els.discogTopbarControls.innerHTML = '';
+    const tabsWrap = document.createElement('div');
+    tabsWrap.className = 'artist-discog-tabs';
+    const tabs = [
+      { id: 'all', label: `All (${albums.length})` },
+      ...(onlyAlbums.length > 0 ? [{ id: 'albums', label: `Albums (${onlyAlbums.length})` }] : []),
+      ...(onlySingles.length > 0 ? [{ id: 'singles', label: `Singles & EPs (${onlySingles.length})` }] : []),
+    ];
+    for (const t of tabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `artist-discog-tab${artistDiscogTab === t.id ? ' active' : ''}`;
+      btn.textContent = t.label;
+      btn.addEventListener('click', () => {
+        if (artistDiscogTab === t.id) return;
+        artistDiscogTab = t.id;
+        renderDiscographyPage(detail);
+      });
+      tabsWrap.appendChild(btn);
+    }
+
+    const modeSeg = document.createElement('div');
+    modeSeg.className = 'discog-view-toggle';
+    modeSeg.setAttribute('role', 'group');
+    modeSeg.setAttribute('aria-label', 'Discography layout');
+
+    const btnList = document.createElement('button');
+    btnList.type = 'button';
+    btnList.className = `discog-mode-btn${discogViewMode === 'list' ? ' active' : ''}`;
+    btnList.textContent = 'Songs';
+    btnList.addEventListener('click', () => {
+      if (discogViewMode === 'list') return;
+      discogViewMode = 'list';
+      renderDiscographyPage(detail);
+    });
+
+    const btnGrid = document.createElement('button');
+    btnGrid.type = 'button';
+    btnGrid.className = `discog-mode-btn${discogViewMode === 'grid' ? ' active' : ''}`;
+    btnGrid.textContent = 'Grid';
+    btnGrid.addEventListener('click', () => {
+      if (discogViewMode === 'grid') return;
+      discogViewMode = 'grid';
+      renderDiscographyPage(detail);
+    });
+
+    modeSeg.append(btnList, btnGrid);
+    els.discogTopbarControls.append(tabsWrap, modeSeg);
+  }
+
+  els.discographyContent.innerHTML = '';
+  els.discographyContent.scrollTop = 0;
+  els.discographyContent.classList.remove('is-scrolled');
+
+  const subset =
+    artistDiscogTab === 'albums' ? onlyAlbums : artistDiscogTab === 'singles' ? onlySingles : albums;
+
+  if (subset.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-hint';
+    empty.style.padding = '28px';
+    empty.textContent = 'No releases in this category.';
+    els.discographyContent.appendChild(empty);
+    return;
+  }
+
+  if (discogViewMode === 'grid') {
+    const grid = document.createElement('div');
+    grid.className = 'card-grid discog-full-grid';
+    for (const alb of subset) {
+      grid.appendChild(buildAlbumCard(alb));
+    }
+    els.discographyContent.appendChild(grid);
+    return;
+  }
+
+  const listWrap = document.createElement('div');
+  listWrap.className = 'discog-release-list';
+
+  // Separate multi-track releases (Albums & EPs) from 1-track singles so Albums show first with
+  // full tracklists and 1-track singles render in a sleek compact list without redundant headers.
+  const isSingleTrackRelease = (a) =>
+    (a.album_type || '').toLowerCase() !== 'album' && Number(a.total_tracks || 0) <= 1;
+
+  const fullReleases =
+    artistDiscogTab === 'all'
+      ? [
+          ...subset.filter((a) => (a.album_type || '').toLowerCase() === 'album'),
+          ...subset.filter((a) => (a.album_type || '').toLowerCase() !== 'album' && !isSingleTrackRelease(a)),
+        ]
+      : subset.filter((a) => !isSingleTrackRelease(a));
+  const oneTrackSingles = subset.filter(isSingleTrackRelease);
+
+  const blockLoaders = new Map();
+  if (typeof IntersectionObserver !== 'undefined') {
+    discogObserver = new IntersectionObserver(
+      (entries, obs) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const loader = blockLoaders.get(entry.target);
+          if (loader) {
+            blockLoaders.delete(entry.target);
+            obs.unobserve(entry.target);
+            loader();
+          }
+        }
+      },
+      { root: els.discographyContent, rootMargin: '320px 0px' }
+    );
+  }
+
+  for (const alb of fullReleases) {
+    const block = document.createElement('section');
+    block.className = 'discog-release-block';
+
+    const head = document.createElement('div');
+    head.className = 'discog-release-head';
+
+    const artBtn = document.createElement('button');
+    artBtn.type = 'button';
+    artBtn.className = 'discog-release-art';
+    artBtn.title = `Open ${alb.name}`;
+    if (alb.image_url) {
+      const img = document.createElement('img');
+      img.src = resolveCoverUrl(alb.image_url, 'card');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = alb.name;
+      artBtn.appendChild(img);
+    } else {
+      artBtn.textContent = '💿';
+    }
+    artBtn.addEventListener('click', () => openAlbumPage(alb.id));
+
+    const meta = document.createElement('div');
+    meta.className = 'discog-release-meta';
+    const titleBtn = document.createElement('button');
+    titleBtn.type = 'button';
+    titleBtn.className = 'discog-release-title';
+    titleBtn.textContent = alb.name;
+    titleBtn.addEventListener('click', () => openAlbumPage(alb.id));
+
+    const year = (alb.release_date || '').slice(0, 4);
+    const typeLabel = alb.album_type
+      ? alb.album_type.charAt(0).toUpperCase() + alb.album_type.slice(1)
+      : 'Release';
+    const sub = document.createElement('div');
+    sub.className = 'discog-release-sub';
+    sub.textContent = [
+      typeLabel,
+      year,
+      alb.total_tracks ? formatTrackCount(alb.total_tracks) : '',
+    ]
+      .filter(Boolean)
+      .join(' • ');
+    meta.append(titleBtn, sub);
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'btn btn-primary btn-xs discog-play-btn';
+    playBtn.textContent = '▶ Play';
+    playBtn.addEventListener('click', async () => {
+      try {
+        let cached = discogAlbumCache.get(alb.id);
+        if (!cached) {
+          playBtn.disabled = true;
+          cached = await invoke('get_album_detail', { albumId: alb.id });
+          if (cached?.tracks) {
+            for (const t of cached.tracks) indexTrack(t);
+            discogAlbumCache.set(alb.id, cached);
+          }
+          playBtn.disabled = false;
+        }
+        const uris = (cached?.tracks || []).map((t) => t.uri);
+        if (uris.length > 0) {
+          await playTrackUris(uris, 0, 0);
+          setPlayingContext({ type: 'album', id: alb.id });
+        }
+      } catch (err) {
+        playBtn.disabled = false;
+        showToast(`Playback failed: ${err}`, 'error');
+      }
+    });
+
+    head.append(artBtn, meta, playBtn);
+
+    const tracksWrap = document.createElement('div');
+    tracksWrap.className = 'artist-track-group discog-release-tracks';
+    const loadingHint = document.createElement('div');
+    loadingHint.className = 'discog-tracks-loading';
+    loadingHint.textContent = 'Loading tracks…';
+    tracksWrap.appendChild(loadingHint);
+
+    const loadReleaseTracks = () => {
+      enqueueDiscogAlbumLoad(
+        alb.id,
+        (albDetail, err) => {
+          tracksWrap.innerHTML = '';
+          if (err || !albDetail?.tracks?.length) {
+            const p = document.createElement('p');
+            p.className = 'discog-tracks-loading';
+            p.textContent = err ? 'Could not load tracks.' : 'No tracks listed.';
+            tracksWrap.appendChild(p);
+            return;
+          }
+          const uris = albDetail.tracks.map((t) => t.uri);
+          albDetail.tracks.forEach((track, idx) => {
+            tracksWrap.appendChild(buildSimpleTrackRow(track, idx, uris));
+          });
+        },
+        seq
+      );
+    };
+
+    block.append(head, tracksWrap);
+    listWrap.appendChild(block);
+
+    if (discogObserver) {
+      blockLoaders.set(block, loadReleaseTracks);
+      discogObserver.observe(block);
+    } else {
+      loadReleaseTracks();
+    }
+  }
+
+  // Compact Singles list (eliminates giant redundant 1-track headers & avoids 40+ eager API fetches)
+  if (oneTrackSingles.length > 0) {
+    const singlesSection = document.createElement('section');
+    singlesSection.className = 'discog-singles-section';
+
+    if (fullReleases.length > 0) {
+      const sHead = document.createElement('h3');
+      sHead.className = 'discog-singles-heading';
+      sHead.textContent = `Singles (${oneTrackSingles.length})`;
+      singlesSection.appendChild(sHead);
+    }
+
+    const singlesList = document.createElement('div');
+    singlesList.className = 'discog-singles-list';
+
+    for (const alb of oneTrackSingles) {
+      const row = document.createElement('div');
+      row.className = 'discog-single-row';
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+
+      const art = document.createElement('div');
+      art.className = 'discog-single-art';
+      if (alb.image_url) {
+        const img = document.createElement('img');
+        img.src = toSmallThumb(alb.image_url) || alb.image_url;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = alb.name;
+        art.appendChild(img);
+      } else {
+        art.textContent = '♪';
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'discog-single-meta';
+      const title = document.createElement('div');
+      title.className = 'discog-single-title';
+      title.textContent = alb.name;
+      const year = (alb.release_date || '').slice(0, 4);
+      const sub = document.createElement('div');
+      sub.className = 'discog-single-sub';
+      sub.textContent = year ? `Single • ${year}` : 'Single';
+      meta.append(title, sub);
+
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn btn-ghost btn-xs discog-single-open';
+      openBtn.textContent = 'Open';
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openAlbumPage(alb.id);
+      });
+
+      const playSingle = async () => {
+        try {
+          let cached = discogAlbumCache.get(alb.id);
+          if (!cached) {
+            row.classList.add('is-loading');
+            cached = await invoke('get_album_detail', { albumId: alb.id });
+            if (cached?.tracks) {
+              for (const t of cached.tracks) indexTrack(t);
+              discogAlbumCache.set(alb.id, cached);
+            }
+            row.classList.remove('is-loading');
+          }
+          const uris = (cached?.tracks || []).map((t) => t.uri);
+          if (uris.length > 0) {
+            await playTrackUris(uris, 0, 0);
+            setPlayingContext({ type: 'album', id: alb.id });
+          }
+        } catch (err) {
+          row.classList.remove('is-loading');
+          showToast(`Playback failed: ${err}`, 'error');
+        }
+      };
+
+      row.append(art, meta, openBtn);
+      row.addEventListener('click', playSingle);
+      singlesList.appendChild(row);
+    }
+
+    singlesSection.appendChild(singlesList);
+    listWrap.appendChild(singlesSection);
+  }
+
+  els.discographyContent.appendChild(listWrap);
 }
 
 async function openAlbumPage(albumId, recordHistory = true) {
@@ -4589,10 +5513,6 @@ function renderAlbumPage(detail) {
   const { album, tracks } = detail;
   els.albumContent.innerHTML = '';
   els.albumContent.scrollTop = 0;
-  if (els.albumView) {
-    els.albumView.style.setProperty('--banner-parallax', '0px');
-    lastAlbumParallax = 0;
-  }
   const frag = document.createDocumentFragment();
 
   const hero = document.createElement('div');
@@ -4757,6 +5677,8 @@ function buildSimpleTrackRow(track, idx, uris, displayNum = idx + 1) {
         await playTrackUris(uris, idx, 0);
         if (state.activeView === 'album' && state.activeAlbum?.album?.id) {
           setPlayingContext({ type: 'album', id: state.activeAlbum.album.id });
+        } else if (state.activeView === 'discography' && track.album_id) {
+          setPlayingContext({ type: 'album', id: track.album_id });
         } else if (state.activeView === 'artist' && state.activeArtist?.artist?.id) {
           setPlayingContext({ type: 'artist', id: state.activeArtist.artist.id });
         }
@@ -4768,23 +5690,77 @@ function buildSimpleTrackRow(track, idx, uris, displayNum = idx + 1) {
   return row;
 }
 
-function buildAlbumCard(alb) {
-  const card = document.createElement('button');
-  card.type = 'button';
-  card.className = 'media-card';
+function buildAlbumCard(alb, { showArtist = false } = {}) {
+  const card = document.createElement('div');
+  card.className = 'media-card mix-card album-card';
+  card.dataset.albumId = alb.id;
+  card.dataset.displayName = alb.name || 'Album';
+  card.role = 'button';
+  card.tabIndex = 0;
+
+  const artWrap = document.createElement('div');
+  artWrap.className = 'mix-card-art-wrap';
+
+  const art = document.createElement('div');
+  art.className = 'media-card-art';
+  if (alb.image_url) {
+    const img = document.createElement('img');
+    img.src = resolveCoverUrl(alb.image_url, 'card');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = alb.name || '';
+    art.appendChild(img);
+  } else {
+    art.textContent = '♪';
+  }
+
+  const isPlayingThisCard =
+    state.playingContext?.type === 'album' &&
+    state.playingContext.id === alb.id &&
+    state.playback.is_playing;
+
+  const quickPlay = document.createElement('button');
+  quickPlay.type = 'button';
+  quickPlay.className = 'mix-quick-play';
+  quickPlay.dataset.playing = String(Boolean(isPlayingThisCard));
+  quickPlay.setAttribute('aria-label', `${isPlayingThisCard ? 'Pause' : 'Play'} ${alb.name || 'album'}`);
+  quickPlay.innerHTML = isPlayingThisCard ? ICON_QUICK_PAUSE_SVG : ICON_QUICK_PLAY_SVG;
+  quickPlay.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    await quickPlayAlbum(alb);
+  });
+
+  artWrap.append(art, quickPlay);
+
+  const titleEl = document.createElement('div');
+  titleEl.className = 'media-card-title';
+  titleEl.textContent = alb.name || 'Album';
+  titleEl.title = alb.name || 'Album';
+
   const year = alb.release_date ? alb.release_date.slice(0, 4) : '';
   const typeLabel = alb.album_type
     ? alb.album_type.replace(/^\w/, (c) => c.toUpperCase())
-    : '';
-  const sub = [year, typeLabel].filter(Boolean).join(' • ');
-  card.innerHTML = `
-    <div class="media-card-art">
-      ${alb.image_url ? `<img src="${alb.image_url}" loading="lazy" alt="" />` : '♪'}
-    </div>
-    <div class="media-card-title">${escapeHtml(alb.name)}</div>
-    <div class="media-card-sub">${escapeHtml(sub || 'Album')}</div>
-  `;
-  card.addEventListener('click', () => openAlbumPage(alb.id));
+    : 'Album';
+  const artistName =
+    alb.artist_name ||
+    (Array.isArray(alb.artists) ? alb.artists.filter(Boolean).join(', ') : '');
+  const subParts = showArtist
+    ? [artistName || year, typeLabel].filter(Boolean)
+    : [year, typeLabel].filter(Boolean);
+
+  const subEl = document.createElement('div');
+  subEl.className = 'media-card-sub';
+  subEl.textContent = subParts.join(' • ') || 'Album';
+
+  card.append(artWrap, titleEl, subEl);
+  const openCard = () => openAlbumPage(alb.id);
+  card.addEventListener('click', openCard);
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openCard();
+    }
+  });
   return card;
 }
 
@@ -4921,6 +5897,7 @@ async function openMixesModalAndCheck() {
   closeSettingsDrawer();
   closeAddMixModal();
   closeQueuePopover();
+  closeDevicesPopover();
   closeSleepTimerPopover();
   closeTrackContextMenu();
   els.mixesModal?.classList.remove('hidden');
@@ -5160,6 +6137,7 @@ async function openAddMixModal() {
   closeSettingsDrawer();
   closeMixesDrawer();
   closeQueuePopover();
+  closeDevicesPopover();
   closeSleepTimerPopover();
   closeTrackContextMenu();
   try {
@@ -5924,6 +6902,8 @@ function applyPlaybackState(pb) {
   if (!pb) return;
   const prevUri = state.playback.current_track_uri;
   const prevPlaying = state.playback.is_playing;
+  const prevDurMs = state.playback.duration_ms || 0;
+  const prevPosMs = getInterpolatedPlaybackPosMs();
   state.playback = { ...state.playback, ...pb };
   state.lastPlaybackSyncAt = Date.now();
 
@@ -5957,6 +6937,57 @@ function applyPlaybackState(pb) {
   ) {
     triggerSleepTimerPause();
     return;
+  }
+
+  // Repeat Song ('once' = replay 1 time then turn off; 'track' = loop forever).
+  // Handles both Spotify's native seamless loop (consuming 'once' on wrap-to-0) and a
+  // bulletproof local safeguard if Spotify resets repeat_mode on a uris: [...] queue or last track.
+  if (
+    (state.repeatMode === 'once' || state.repeatMode === 'track') &&
+    !state.isDemoMode &&
+    prevUri &&
+    !state.isAdvancingPlayNext
+  ) {
+    const now = Date.now();
+    const isManualChange = now - lastManualTrackSwitchAt < 2000;
+    const isManualPause = now - lastManualPauseAt < 2000;
+    const isManualSeek = now - lastManualSeekAt < 2000;
+    const nearTrackEnd = prevDurMs > 4000 && prevPosMs >= prevDurMs - 6000;
+    const newPosMs = Number(pb.position_ms ?? state.playback.position_ms ?? 0);
+
+    // 1. Spotify natively looped the same song back to 0:00 — if in 'once' mode, consume the repeat!
+    const nativeLooped = Boolean(
+      state.repeatMode === 'once' &&
+        (!pb.current_track_uri || pb.current_track_uri === prevUri) &&
+        nearTrackEnd &&
+        newPosMs < 4000 &&
+        !isManualSeek &&
+        !isManualChange &&
+        state.playback.is_playing
+    );
+    if (nativeLooped) {
+      consumeRepeatOnce();
+    } else {
+      // 2. Safeguard if Spotify auto-advanced or stopped at the end instead of repeating
+      const autoAdvanced = Boolean(
+        pb.current_track_uri && pb.current_track_uri !== prevUri && nearTrackEnd
+      );
+      const endedAtLastTrack = Boolean(
+        prevPlaying &&
+          pb.is_playing === false &&
+          newPosMs <= 600 &&
+          prevDurMs > 4000 &&
+          prevPosMs >= prevDurMs - 4500 &&
+          !isManualPause
+      );
+      if (!isManualChange && (autoAdvanced || endedAtLastTrack)) {
+        if (state.repeatMode === 'once') {
+          consumeRepeatOnce();
+        }
+        replaySingleTrackForRepeat(prevUri).catch(() => {});
+        return;
+      }
+    }
   }
 
   // Sync manual queue list when a queued track starts playing
@@ -5993,9 +7024,25 @@ function applyPlaybackState(pb) {
     return;
   }
 
-  if (pb.repeat_mode && ['off', 'context', 'track'].includes(pb.repeat_mode) && pb.repeat_mode !== state.repeatMode) {
-    state.repeatMode = pb.repeat_mode;
-    localStorage.setItem('eurydice_repeat_mode', pb.repeat_mode);
+  // Sync Demo Mode auto-consume ('once' -> 'off') or external remote repeat toggles
+  if (pb.repeat_mode) {
+    if (state.isDemoMode) {
+      const normalized = pb.repeat_mode === 'once' || pb.repeat_mode === 'track' ? pb.repeat_mode : 'off';
+      if (normalized !== state.repeatMode) {
+        state.repeatMode = normalized;
+        localStorage.setItem('eurydice_repeat_mode', normalized);
+      }
+    } else if (
+      isControllingRemote() &&
+      Date.now() - lastRepeatToggleAt > 4000 &&
+      Date.now() - lastManualTrackSwitchAt > 4000
+    ) {
+      const normalized = pb.repeat_mode === 'track' ? (state.repeatMode === 'once' ? 'once' : 'track') : 'off';
+      if (normalized !== state.repeatMode) {
+        state.repeatMode = normalized;
+        localStorage.setItem('eurydice_repeat_mode', normalized);
+      }
+    }
   }
 
   // Skip all DOM mutations & cover decoding while window is minimized or unfocused in background
@@ -6019,6 +7066,9 @@ function applyPlaybackState(pb) {
   if (els.playerBar) {
     els.playerBar.classList.toggle('is-playing', Boolean(state.playback.is_playing));
   }
+  if (els.lyricsView) {
+    els.lyricsView.classList.toggle('is-playing', Boolean(state.playback.is_playing));
+  }
   if (pb.repeat_mode !== undefined) {
     renderRepeatButton();
   }
@@ -6036,6 +7086,22 @@ function applyPlaybackState(pb) {
   renderHeroPlayButton();
   if (els.queuePopover && !els.queuePopover.classList.contains('hidden')) {
     renderQueuePopover();
+  }
+
+  if (Array.isArray(pb.next_tracks)) {
+    state.playback.sdk_next_tracks = pb.next_tracks;
+    for (const t of pb.next_tracks) {
+      if (t?.uri && !state.trackIndexByUri.has(t.uri)) {
+        state.trackIndexByUri.set(t.uri, t);
+      }
+    }
+  }
+  if (prevUri !== state.playback.current_track_uri && state.playback.current_track_uri) {
+    const playedTrack =
+      state.trackIndexByUri.get(state.playback.current_track_uri) || state.playback.current_track_meta;
+    if (playedTrack?.uri) {
+      recordPlayHistory(playedTrack);
+    }
   }
 
   if (prevUri !== state.playback.current_track_uri || prevPlaying !== state.playback.is_playing) {
@@ -6059,8 +7125,13 @@ function applyPlaybackState(pb) {
       }
     } else if (state.activeView === 'artist' && state.activeArtist) {
       updateSimpleTrackRowsPlayState(els.artistContent);
+      updateAlbumCardPlayStates(els.artistContent);
+    } else if (state.activeView === 'discography' && els.discographyContent) {
+      updateSimpleTrackRowsPlayState(els.discographyContent);
+      updateAlbumCardPlayStates(els.discographyContent);
     } else if (state.activeView === 'search' && state.searchResults) {
       updateSimpleTrackRowsPlayState(document.getElementById('search-tracks-section'));
+      updateAlbumCardPlayStates(els.searchResultsArea);
     } else if (state.activeView === 'lyrics') {
       if (prevUri !== state.playback.current_track_uri) {
         loadLyricsForCurrentTrack(false);
@@ -6079,43 +7150,90 @@ function setRangeFill(slider, val, max) {
   slider.style.setProperty('--range-pct', `${pct.toFixed(2)}%`);
 }
 
+let lastRepeatToggleAt = 0;
+let lastManualTrackSwitchAt = 0;
+let lastManualPauseAt = 0;
+let lastManualSeekAt = 0;
+let lastRepeatReplayAt = 0;
+
 function renderRepeatButton() {
   if (!els.btnRepeat) return;
   const mode = state.repeatMode || 'off';
-  const active = mode !== 'off';
+  const active = mode === 'once' || mode === 'track';
   els.btnRepeat.classList.toggle('active', active);
   els.btnRepeat.setAttribute('aria-pressed', String(active));
   els.btnRepeat.dataset.tooltip =
-    mode === 'track' ? 'Repeat: Current song' : mode === 'context' ? 'Repeat: Playlist' : 'Repeat: Off';
+    mode === 'once'
+      ? 'Repeat song: Once (R)'
+      : mode === 'track'
+        ? 'Repeat song: Forever (R)'
+        : 'Repeat: Off (R)';
   if (els.repeatOneBadge) {
-    els.repeatOneBadge.classList.toggle('hidden', mode !== 'track');
+    els.repeatOneBadge.classList.toggle('hidden', !active);
+    els.repeatOneBadge.textContent = mode === 'track' ? '∞' : '1';
   }
 }
 
+function consumeRepeatOnce() {
+  lastRepeatToggleAt = Date.now();
+  state.repeatMode = 'off';
+  localStorage.setItem('eurydice_repeat_mode', 'off');
+  renderRepeatButton();
+  syncRepeatModeToSpotify('off').catch(() => {});
+}
+
+async function syncRepeatModeToSpotify(mode) {
+  if (state.isDemoMode && demoSynth) {
+    demoSynth.setRepeatMode(mode);
+    return true;
+  }
+  const action = mode === 'once' || mode === 'track' ? 'repeat_track' : 'repeat_off';
+  const deviceId = isControllingRemote()
+    ? state.playback.remote_device_id
+    : sdkPlayer.deviceId || null;
+  try {
+    await invoke('remote_player_command', { action, deviceId });
+    return true;
+  } catch {
+    if (deviceId) {
+      try {
+        await invoke('remote_player_command', { action, deviceId: null });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+}
+
+async function replaySingleTrackForRepeat(uri) {
+  const now = Date.now();
+  if (!uri || now - lastRepeatReplayAt < 1800) return;
+  lastRepeatReplayAt = now;
+  const uris =
+    Array.isArray(state.playingQueueUris) && state.playingQueueUris.includes(uri)
+      ? state.playingQueueUris
+      : [uri];
+  const idx = Math.max(0, uris.indexOf(uri));
+  await playTrackUris(uris, idx, 0);
+}
+
 async function handleToggleRepeatMode() {
-  const order = ['off', 'context', 'track'];
+  const order = ['off', 'once', 'track'];
   const next = order[(order.indexOf(state.repeatMode) + 1) % order.length];
+  lastRepeatToggleAt = Date.now();
   state.repeatMode = next;
   localStorage.setItem('eurydice_repeat_mode', next);
   renderRepeatButton();
 
-  if (state.isDemoMode && demoSynth) {
-    demoSynth.setRepeatMode(next);
-  } else {
-    const deviceId = isControllingRemote()
-      ? state.playback.remote_device_id
-      : sdkPlayer.deviceId || null;
-    try {
-      await invoke('remote_player_command', {
-        action: `repeat_${next}`,
-        deviceId,
-      });
-    } catch {
-      // Non-fatal if no device is active yet
-    }
-  }
+  await syncRepeatModeToSpotify(next);
   showToast(
-    next === 'track' ? 'Repeat one song' : next === 'context' ? 'Repeat playlist' : 'Repeat off'
+    next === 'once'
+      ? 'Repeat song once'
+      : next === 'track'
+        ? 'Repeat song forever'
+        : 'Repeat off'
   );
 }
 
@@ -6193,6 +7311,16 @@ async function ensureLyricsController() {
           }
         },
         onRetry: () => loadLyricsForCurrentTrack(true),
+        onFindSheetMusic: async (meta) => {
+          const query = [meta?.name, meta?.artist].filter(Boolean).join(' ').trim();
+          if (!query) return;
+          const url = `https://musescore.com/sheetmusic?text=${encodeURIComponent(query)}`;
+          try {
+            await invoke('open_external_url', { url });
+          } catch (err) {
+            showToast(`Could not open browser: ${err}`, 'error');
+          }
+        },
       });
       return lyricsController;
     });
@@ -6387,7 +7515,7 @@ function closeAllDrawers() {
 }
 
 function updateDrawerLighting(drawer) {
-  if (!drawer || drawer.classList.contains('hidden')) return;
+  if (!drawer || drawer.classList.contains('hidden') || !state.ambientEffects) return;
   const shell = els.appShell;
   if (!shell) return;
   const sRect = shell.getBoundingClientRect();
@@ -6705,6 +7833,7 @@ function toggleSleepTimerPopover() {
   const isHidden = els.sleepTimerPopover.classList.contains('hidden');
   if (isHidden) {
     closeQueuePopover();
+    closeDevicesPopover();
     closeTrackContextMenu();
     els.sleepTimerPopover.classList.remove('hidden');
     els.btnSleepTimer?.setAttribute('aria-expanded', 'true');
@@ -6718,7 +7847,101 @@ function toggleSleepTimerPopover() {
   }
 }
 
+let lastStageCoverUrl = null;
+
+function applyStageLayout() {
+  const showArt = Boolean(state.stageShowArt);
+  els.lyricsView?.classList.toggle('is-lyrics-only', !showArt);
+  if (els.btnStageToggleArt) {
+    els.btnStageToggleArt.classList.toggle('active', showArt);
+    els.btnStageToggleArt.setAttribute('aria-pressed', String(showArt));
+    els.btnStageToggleArt.dataset.tooltip = showArt ? 'Hide album art (Lyrics only)' : 'Show album art (Split stage)';
+  }
+}
+
+function renderNowPlayingStage() {
+  if (!els.stageCover || !els.stageTitle) return;
+  const uri = state.playback.current_track_uri;
+  const track = uri ? state.trackIndexByUri.get(uri) || state.playback.current_track_meta : null;
+
+  if (!uri || !track) {
+    lastStageCoverUrl = null;
+    els.stageCover.innerHTML = '<span class="stage-cover-empty" aria-hidden="true">♪</span>';
+    els.stageCover.classList.remove('clickable');
+    els.stageTitle.textContent = 'Nothing playing';
+    if (els.stageArtists) els.stageArtists.textContent = 'Pick any song to open the focus stage';
+    if (els.stageAlbum) {
+      els.stageAlbum.textContent = '';
+      els.stageAlbum.classList.add('hidden');
+    }
+    if (els.btnStageLike) {
+      els.btnStageLike.classList.add('hidden');
+      delete els.btnStageLike.dataset.likeUri;
+    }
+    return;
+  }
+
+  const artUrl = track.album_art_url ? resolveCoverUrl(track.album_art_url, 'hero', track.album_thumb_url) : null;
+  if (artUrl !== lastStageCoverUrl || (artUrl && els.stageCover.childElementCount === 0)) {
+    lastStageCoverUrl = artUrl;
+    els.stageCover.innerHTML = '';
+    if (artUrl) {
+      const img = document.createElement('img');
+      img.src = artUrl;
+      img.alt = track.album_name || track.name || '';
+      els.stageCover.appendChild(img);
+    } else {
+      els.stageCover.innerHTML = '<span class="stage-cover-empty" aria-hidden="true">♪</span>';
+    }
+  }
+  els.stageCover.classList.toggle('clickable', Boolean(track.album_id));
+
+  els.stageTitle.textContent = track.name || 'Unknown Track';
+
+  if (els.stageArtists) {
+    els.stageArtists.innerHTML = '';
+    const artists = Array.isArray(track.artists) ? track.artists : [];
+    const artistIds = Array.isArray(track.artist_ids) ? track.artist_ids : [];
+    if (artists.length === 0) {
+      els.stageArtists.textContent = '';
+    } else {
+      artists.forEach((name, idx) => {
+        if (idx > 0) els.stageArtists.appendChild(document.createTextNode(', '));
+        const aid = artistIds[idx];
+        if (aid) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'stage-artist-link';
+          btn.textContent = name;
+          btn.addEventListener('click', () => openArtistPage(aid, name));
+          els.stageArtists.appendChild(btn);
+        } else {
+          els.stageArtists.appendChild(document.createTextNode(name));
+        }
+      });
+    }
+  }
+
+  if (els.stageAlbum) {
+    if (track.album_name) {
+      els.stageAlbum.textContent = track.album_name;
+      els.stageAlbum.classList.remove('hidden');
+      els.stageAlbum.disabled = !track.album_id;
+    } else {
+      els.stageAlbum.textContent = '';
+      els.stageAlbum.classList.add('hidden');
+    }
+  }
+
+  if (els.btnStageLike) {
+    els.btnStageLike.classList.remove('hidden');
+    els.btnStageLike.dataset.likeUri = uri;
+    applyLikeButtonState(els.btnStageLike, uri);
+  }
+}
+
 async function loadLyricsForCurrentTrack(forceRefresh = false) {
+  renderNowPlayingStage();
   const ctrl = await ensureLyricsController();
   const uri = state.playback.current_track_uri;
   const track = uri ? state.trackIndexByUri.get(uri) || state.playback.current_track_meta : null;
@@ -6767,7 +7990,10 @@ async function loadLyricsForCurrentTrack(forceRefresh = false) {
     });
     if (seq !== lyricsFetchSeq || state.activeView !== 'lyrics' || state.isHibernated) return;
     ctrl.setOffsetMs(savedOffset, { currentPosMs: getInterpolatedPlaybackPosMs() });
-    ctrl.renderResult(res, getInterpolatedPlaybackPosMs());
+    ctrl.renderResult(res, getInterpolatedPlaybackPosMs(), {
+      name: track.name || '',
+      artist: Array.isArray(track.artists) ? track.artists[0] || '' : '',
+    });
     renderLyricOffsetUi();
     syncLyricsTicker();
   } catch (err) {
@@ -6783,8 +8009,10 @@ function openLyricsView(recordHistory = true) {
     lyricsPrevView = state.activeView || 'home';
   }
   closeQueuePopover();
+  closeDevicesPopover();
   closeSleepTimerPopover();
   state.activeView = 'lyrics';
+  els.lyricsView?.classList.toggle('is-playing', Boolean(state.playback.is_playing));
   updateViewVisibility();
   loadLyricsForCurrentTrack(false);
 }
@@ -6833,20 +8061,448 @@ function renderConnectPill() {
   if (remote) {
     const name = state.playback.remote_device_name || 'Another Device';
     els.connectLabel.textContent = name;
-    els.btnConnectPill.dataset.tooltip = `Playing on ${name} — click to switch audio here`;
+    els.btnConnectPill.dataset.tooltip = `Playing on ${name} — click to switch devices`;
   } else if (state.isDemoMode) {
     els.connectLabel.textContent = 'Demo Synth';
     els.btnConnectPill.dataset.tooltip = 'Built-in Web Audio Synth (Demo)';
   } else if (state.playback.connected) {
     const name = state.playback.device_name || 'Eurydice';
     els.connectLabel.textContent = name;
-    els.btnConnectPill.dataset.tooltip = `Playing on ${name}`;
+    els.btnConnectPill.dataset.tooltip = `Playing on ${name} — click to switch devices`;
   } else if (state.playback.connecting) {
     els.connectLabel.textContent = 'Connecting...';
     els.btnConnectPill.dataset.tooltip = 'Connecting to Spotify...';
   } else {
     els.connectLabel.textContent = 'Disconnected';
-    els.btnConnectPill.dataset.tooltip = 'Click to connect audio';
+    els.btnConnectPill.dataset.tooltip = 'Click to connect or switch devices';
+  }
+}
+
+const PLAY_HISTORY_KEY = 'eurydice_play_history';
+const PLAY_HISTORY_MAX = 50;
+
+function loadPlayHistoryFromStorage() {
+  try {
+    const raw = localStorage.getItem(PLAY_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((t) => t && t.uri).slice(0, PLAY_HISTORY_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePlayHistoryToStorage() {
+  try {
+    localStorage.setItem(PLAY_HISTORY_KEY, JSON.stringify(state.playHistory.slice(0, PLAY_HISTORY_MAX)));
+  } catch {
+    // Non-fatal storage quota error
+  }
+}
+
+function recordPlayHistory(track) {
+  if (!track?.uri) return;
+  const existingTop = state.playHistory[0];
+  if (existingTop && existingTop.uri === track.uri) {
+    existingTop.played_at = Date.now();
+    savePlayHistoryToStorage();
+    return;
+  }
+  const entry = {
+    uri: track.uri,
+    name: track.name || 'Untitled',
+    artists: Array.isArray(track.artists) ? track.artists : [],
+    artist_ids: Array.isArray(track.artist_ids) ? track.artist_ids : [],
+    album_name: track.album_name || '',
+    album_id: track.album_id || null,
+    album_art_url: track.album_art_url || null,
+    album_thumb_url: track.album_thumb_url || null,
+    duration_ms: Number(track.duration_ms || 0),
+    played_at: Date.now(),
+  };
+  state.playHistory = [entry, ...state.playHistory.filter((t) => t.uri !== track.uri)].slice(
+    0,
+    PLAY_HISTORY_MAX
+  );
+  savePlayHistoryToStorage();
+  if (
+    state.queueTab === 'history' &&
+    els.queuePopover &&
+    !els.queuePopover.classList.contains('hidden')
+  ) {
+    renderQueuePopover();
+  }
+}
+
+function formatTimeAgoShort(epochMs) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - Number(epochMs || 0)) / 1000));
+  if (diffSec < 60) return 'Now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  return `${Math.floor(hrs / 24)}d`;
+}
+
+function getDeviceTypeIcon(deviceType) {
+  const t = String(deviceType || '').toLowerCase();
+  if (t.includes('phone') || t.includes('mobile') || t.includes('tablet')) {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+  }
+  if (t.includes('speaker') || t.includes('avr') || t.includes('cast')) {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg>';
+  }
+  if (t.includes('tv')) {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+}
+
+function closeDevicesPopover() {
+  if (!els.devicesPopover) return;
+  els.devicesPopover.classList.add('hidden');
+  if (els.btnConnectPill) {
+    els.btnConnectPill.setAttribute('aria-expanded', 'false');
+  }
+}
+
+async function openDevicesPopover() {
+  if (!els.devicesPopover) return;
+  closeQueuePopover();
+  closeSleepTimerPopover();
+  closeTrackContextMenu();
+  els.devicesPopover.classList.remove('hidden');
+  els.btnConnectPill?.setAttribute('aria-expanded', 'true');
+  await refreshDevicesList();
+}
+
+async function refreshDevicesList() {
+  if (!els.devicesPopoverBody) return;
+  if (state.isDemoMode) {
+    state.availableDevices = [
+      {
+        id: 'eurydice_demo_synth',
+        name: 'Built-in Demo Synth',
+        device_type: 'Computer',
+        is_active: true,
+        is_restricted: false,
+      },
+    ];
+    state.isLoadingDevices = false;
+    renderDevicesPopover();
+    return;
+  }
+  state.isLoadingDevices = true;
+  els.btnRefreshDevices?.classList.add('syncing');
+  renderDevicesPopover();
+  try {
+    const devices = await invoke('get_available_devices');
+    state.availableDevices = Array.isArray(devices) ? devices : [];
+    // Keep the player pill in sync with Spotify's live active device
+    const recentlySwitchedHere = Date.now() - lastDeviceSwitchAt < 4000;
+    if (!recentlySwitchedHere) {
+      const apiActive = state.availableDevices.find((d) => d.is_active);
+      if (apiActive && (!sdkPlayer.deviceId || apiActive.id !== sdkPlayer.deviceId)) {
+        sdkPlayer.isActiveDevice = false;
+        applyPlaybackState({
+          is_active_local: false,
+          remote_device_id: apiActive.id,
+          remote_device_name: apiActive.name,
+          ...(typeof apiActive.volume_percent === 'number'
+            ? { volume_percent: apiActive.volume_percent }
+            : {}),
+          status_message: `Playing on ${apiActive.name}`,
+        });
+        ensureRemotePlaybackPoll();
+        syncRemotePlaybackState(true, { forceCheck: true });
+      } else if (apiActive && sdkPlayer.deviceId && apiActive.id === sdkPlayer.deviceId) {
+        if (state.playback.remote_device_id) {
+          stopRemotePlaybackPoll();
+          applyPlaybackState({
+            is_active_local: true,
+            remote_device_id: null,
+            remote_device_name: null,
+            status_message: state.playback.device_name || apiActive.name,
+          });
+        }
+      }
+    }
+  } catch (err) {
+    state.availableDevices = [];
+    showToast(`Could not load devices: ${err}`, 'error');
+  } finally {
+    state.isLoadingDevices = false;
+    els.btnRefreshDevices?.classList.remove('syncing');
+    renderDevicesPopover();
+  }
+}
+
+function renderDevicesPopover() {
+  if (!els.devicesPopoverBody) return;
+  els.devicesPopoverBody.innerHTML = '';
+  const frag = document.createDocumentFragment();
+
+  if (!state.isDemoMode && !sdkPlayer.connected) {
+    const reconnectBtn = document.createElement('button');
+    reconnectBtn.type = 'button';
+    reconnectBtn.className = 'devices-reconnect-btn';
+    reconnectBtn.textContent = state.playback.connecting
+      ? 'Connecting Eurydice...'
+      : `Connect ${state.playback.device_name || 'Eurydice'} (this device)`;
+    reconnectBtn.disabled = Boolean(state.playback.connecting);
+    reconnectBtn.addEventListener('click', async () => {
+      await sdkPlayer.activateElement();
+      await connectSdkPlayer(true, { force: true });
+      await refreshDevicesList();
+    });
+    frag.appendChild(reconnectBtn);
+  }
+
+  if (state.isLoadingDevices && state.availableDevices.length === 0) {
+    const loading = document.createElement('p');
+    loading.className = 'devices-empty';
+    loading.textContent = 'Scanning Spotify Connect devices...';
+    frag.appendChild(loading);
+    els.devicesPopoverBody.appendChild(frag);
+    return;
+  }
+
+  const devices = [...state.availableDevices];
+  // Ensure this Eurydice SDK session appears even if Spotify hasn't indexed it yet
+  if (!state.isDemoMode && sdkPlayer.connected && sdkPlayer.deviceId) {
+    const hasLocal = devices.some((d) => d.id === sdkPlayer.deviceId);
+    if (!hasLocal) {
+      devices.unshift({
+        id: sdkPlayer.deviceId,
+        name: state.playback.device_name || 'Eurydice',
+        device_type: 'Computer',
+        is_active: Boolean(state.playback.is_active_local),
+        is_restricted: false,
+      });
+    }
+  }
+
+  // Resolve a single authoritative active device ID so two devices can never both show ACTIVE.
+  const apiActiveId = devices.find((d) => d.is_active)?.id || null;
+  const localKnownActiveId = state.playback.is_active_local
+    ? sdkPlayer.deviceId
+    : state.playback.remote_device_id || null;
+  const recentlySwitchedHere = Date.now() - lastDeviceSwitchAt < 4000;
+  const activeDeviceId =
+    (recentlySwitchedHere && localKnownActiveId) || apiActiveId || localKnownActiveId || null;
+
+  // Sort active device first, then local Eurydice
+  devices.sort((a, b) => {
+    const aActive = activeDeviceId && a.id === activeDeviceId ? 1 : 0;
+    const bActive = activeDeviceId && b.id === activeDeviceId ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    const aLocal = sdkPlayer.deviceId && a.id === sdkPlayer.deviceId ? 1 : 0;
+    const bLocal = sdkPlayer.deviceId && b.id === sdkPlayer.deviceId ? 1 : 0;
+    return bLocal - aLocal;
+  });
+
+  if (devices.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'devices-empty';
+    empty.textContent = 'No active Spotify Connect devices found. Open Spotify on your phone or speaker and hit refresh.';
+    frag.appendChild(empty);
+  } else {
+    for (const dev of devices) {
+      const isThisDevice = Boolean(sdkPlayer.deviceId && dev.id === sdkPlayer.deviceId);
+      const isActive = Boolean(activeDeviceId && dev.id === activeDeviceId);
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `device-row${isActive ? ' is-active' : ''}`;
+      if (dev.is_restricted) row.disabled = true;
+
+      const icon = document.createElement('span');
+      icon.className = 'device-row-icon';
+      icon.innerHTML = getDeviceTypeIcon(dev.device_type);
+
+      const meta = document.createElement('div');
+      meta.className = 'device-row-meta';
+      const name = document.createElement('div');
+      name.className = 'device-row-name';
+      name.textContent = dev.name;
+      const sub = document.createElement('div');
+      sub.className = 'device-row-sub';
+      sub.textContent = isThisDevice
+        ? 'This device'
+        : dev.is_restricted
+          ? `${dev.device_type} • Restricted`
+          : dev.device_type;
+      meta.append(name, sub);
+
+      row.append(icon, meta);
+      if (isActive) {
+        const badge = document.createElement('span');
+        badge.className = 'device-active-badge';
+        badge.textContent = 'Active';
+        row.appendChild(badge);
+      }
+
+      row.addEventListener('click', () => {
+        if (state.isDemoMode) {
+          showToast('Demo Mode uses the built-in synth — sign in with Spotify to switch Connect devices');
+          return;
+        }
+        if (isActive) {
+          closeDevicesPopover();
+          return;
+        }
+        switchToDevice(dev, row);
+      });
+      frag.appendChild(row);
+    }
+  }
+
+  if (state.isDemoMode) {
+    const note = document.createElement('p');
+    note.className = 'devices-empty';
+    note.textContent = 'Sign in with Spotify to switch between your PC, phone, and speakers.';
+    frag.appendChild(note);
+  }
+
+  els.devicesPopoverBody.appendChild(frag);
+}
+
+let isSwitchingDevice = false;
+let lastDeviceSwitchAt = 0;
+let lastSwitchWantedPlay = false;
+
+async function switchToDevice(dev, rowEl = null) {
+  if (!dev?.id || isSwitchingDevice) return;
+  isSwitchingDevice = true;
+  if (rowEl) rowEl.disabled = true;
+
+  const isLocal = Boolean(sdkPlayer.deviceId && dev.id === sdkPlayer.deviceId);
+  // Preserve playing intent across rapid back-and-forth switches even if SDK briefly dipped to paused mid-handoff
+  const shouldResume = Boolean(
+    state.playback.is_playing ||
+      (Date.now() - lastDeviceSwitchAt < 5000 && lastSwitchWantedPlay)
+  );
+  const currentUri = state.playback.current_track_uri || null;
+  const currentPosMs = Math.max(0, Math.round(state.playback.position_ms || 0));
+
+  try {
+    if (isLocal) {
+      await sdkPlayer.activateElement();
+    }
+
+    let transferred = false;
+    let lastErr = null;
+    try {
+      await invoke('transfer_playback', { deviceId: dev.id, play: shouldResume });
+      transferred = true;
+    } catch (err) {
+      lastErr = err;
+      const errStr = String(err || '');
+      const isTransientConnectErr =
+        errStr.includes('500') || errStr.includes('502') || errStr.includes('503');
+
+      if (isTransientConnectErr) {
+        // Spotify's PUT /me/player often returns 500 when live-handing off from the Web
+        // Playback SDK to a sleeping/backgrounded mobile Connect client. Pause local SDK,
+        // wait briefly, then fall back to play:false transfer or direct start_playback.
+        if (!isLocal && sdkPlayer.connected && sdkPlayer.isActiveDevice) {
+          await sdkPlayer.pause().catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 320));
+
+        try {
+          await invoke('transfer_playback', { deviceId: dev.id, play: false });
+          if (shouldResume) {
+            await new Promise((r) => setTimeout(r, 280));
+            if (isLocal && sdkPlayer.connected) {
+              await sdkPlayer.resume().catch(() => {});
+            } else {
+              await invoke('remote_player_command', {
+                action: 'play',
+                value: null,
+                deviceId: dev.id,
+              }).catch(() => {});
+            }
+          }
+          transferred = true;
+        } catch (retryErr) {
+          lastErr = retryErr;
+          if (currentUri && shouldResume) {
+            const queueUris =
+              Array.isArray(state.playingQueueUris) && state.playingQueueUris.length > 0
+                ? state.playingQueueUris
+                : [currentUri];
+            const idx = Math.max(0, queueUris.indexOf(currentUri));
+            const fallbackUris = queueUris.includes(currentUri) ? queueUris : [currentUri];
+            try {
+              await invoke('start_playback', {
+                deviceId: dev.id,
+                trackUris: fallbackUris,
+                startIndex: queueUris.includes(currentUri) ? idx : 0,
+                seekToMs: currentPosMs,
+              });
+              transferred = true;
+            } catch (playErr) {
+              lastErr = playErr;
+            }
+          }
+        }
+      }
+    }
+
+    if (!transferred) {
+      throw lastErr || new Error('Device transfer failed');
+    }
+
+    lastDeviceSwitchAt = Date.now();
+    lastSwitchWantedPlay = shouldResume;
+    if (isLocal) {
+      stopRemotePlaybackPoll();
+      applyPlaybackState({
+        is_active_local: true,
+        is_playing: shouldResume,
+        remote_device_id: null,
+        remote_device_name: null,
+        status_message: state.playback.device_name || dev.name,
+      });
+      if (shouldResume) {
+        const switchStamp = lastDeviceSwitchAt;
+        window.setTimeout(() => {
+          if (lastDeviceSwitchAt !== switchStamp) return;
+          if (sdkPlayer.connected && sdkPlayer.isActiveDevice && !state.playback.is_playing) {
+            sdkPlayer.resume().catch(() => {});
+          }
+        }, 450);
+      }
+    } else {
+      sdkPlayer.isActiveDevice = false;
+      applyPlaybackState({
+        is_active_local: false,
+        is_playing: shouldResume,
+        remote_device_id: dev.id,
+        remote_device_name: dev.name,
+        ...(typeof dev.volume_percent === 'number' ? { volume_percent: dev.volume_percent } : {}),
+        status_message: `Playing on ${dev.name}`,
+      });
+      ensureRemotePlaybackPoll();
+      setTimeout(() => syncRemotePlaybackState(true, { forceCheck: true }), 600);
+    }
+    showToast(`Switched audio to ${dev.name}`);
+    closeDevicesPopover();
+  } catch (err) {
+    const raw = String(err || '');
+    if (raw.includes('500') || raw.includes('502') || raw.includes('503')) {
+      showToast(
+        `Spotify couldn't wake ${dev.name} right now — open Spotify on it and try again.`,
+        'error'
+      );
+    } else if (raw.includes('404')) {
+      showToast(`${dev.name} appears offline — open Spotify on it and refresh devices.`, 'error');
+    } else {
+      showToast(`Could not switch to ${dev.name}: ${raw}`, 'error');
+    }
+  } finally {
+    isSwitchingDevice = false;
+    if (rowEl) rowEl.disabled = false;
   }
 }
 
@@ -7344,6 +9000,7 @@ function createContextMenuDivider() {
 function openTrackContextMenu(track, clientX, clientY, context = {}) {
   if (!els.trackContextMenu || !track?.uri) return;
   closeQueuePopover();
+  closeDevicesPopover();
   if (!els.sortPopover.classList.contains('hidden')) {
     els.sortPopover.classList.add('hidden');
     els.btnSortMenu.setAttribute('aria-expanded', 'false');
@@ -7518,11 +9175,68 @@ function openTrackContextMenu(track, clientX, clientY, context = {}) {
 
 function renderQueuePopover() {
   if (!els.queuePopoverBody) return;
+  document.querySelectorAll('#queue-popover [data-queue-tab]').forEach((btn) => {
+    const active = btn.dataset.queueTab === state.queueTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+
   els.queuePopoverBody.innerHTML = '';
   const frag = document.createDocumentFragment();
 
   const curUri = state.playback.current_track_uri;
   const curTrack = curUri ? state.trackIndexByUri.get(curUri) || state.playback.current_track_meta : null;
+
+  if (state.queueTab === 'history') {
+    const historyItems = state.playHistory || [];
+    const head = document.createElement('div');
+    head.className = 'queue-section-head';
+    const lbl = document.createElement('span');
+    lbl.className = 'queue-section-label';
+    lbl.textContent = historyItems.length > 0 ? `Recently Played (${historyItems.length})` : 'Recently Played';
+    head.appendChild(lbl);
+    if (historyItems.length > 0) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'queue-clear-btn';
+      clearBtn.textContent = 'Clear';
+      clearBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.playHistory = [];
+        savePlayHistoryToStorage();
+        renderQueuePopover();
+      });
+      head.appendChild(clearBtn);
+    }
+    frag.appendChild(head);
+
+    if (historyItems.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-hint';
+      empty.style.padding = '18px 10px';
+      empty.textContent = 'Tracks you play will show up here so you can jump back anytime.';
+      frag.appendChild(empty);
+    } else {
+      for (const item of historyItems) {
+        const isNow = Boolean(curUri && item.uri === curUri);
+        frag.appendChild(
+          buildQueueRow(item, -1, isNow, {
+            rightText: isNow ? 'Playing' : formatTimeAgoShort(item.played_at),
+            onPlay: async () => {
+              if (isNow) {
+                await smartTogglePlay().catch(() => {});
+              } else {
+                await playQueuedTrack(item);
+              }
+            },
+          })
+        );
+      }
+    }
+
+    els.queuePopoverBody.appendChild(frag);
+    return;
+  }
 
   if (curTrack) {
     const lbl = document.createElement('div');
@@ -7590,19 +9304,49 @@ function renderQueuePopover() {
     }
   }
 
-  let upcoming = [];
-  if (state.displayTracks.length > 0) {
+  const upcoming = [];
+  const seenUpcoming = new Set();
+  const pushUpcoming = (entry) => {
+    if (!entry?.track?.uri || seenUpcoming.has(entry.track.uri) || upcoming.length >= 12) return;
+    seenUpcoming.add(entry.track.uri);
+    upcoming.push(entry);
+  };
+
+  const sdkNext = Array.isArray(state.playback.sdk_next_tracks) ? state.playback.sdk_next_tracks : [];
+  const playingUris = Array.isArray(state.playingQueueUris) ? state.playingQueueUris : [];
+  const playingIdx = curUri ? playingUris.indexOf(curUri) : -1;
+
+  // 1. Always prioritize Spotify SDK's true next_tracks first when Spotify shuffle is on or
+  //    when the current track didn't originate from our tracked playingQueueUris.
+  if (sdkNext.length > 0 && (state.playbackShuffle || playingIdx < 0)) {
+    sdkNext.forEach((track, sdkIdx) => pushUpcoming({ track, sdkIdx }));
+  }
+
+  // 2. Follow with the active playback queue (works even after navigating back to Home / another view)
+  if (playingIdx >= 0 && !state.playbackShuffle) {
+    for (let i = playingIdx + 1; i < playingUris.length && upcoming.length < 12; i++) {
+      const t = state.trackIndexByUri.get(playingUris[i]);
+      if (t) pushUpcoming({ track: t, queueIdx: i });
+    }
+  }
+
+  // 3. Fallback to currently open playlist displayTracks if active queue wasn't populated
+  if (upcoming.length === 0 && state.displayTracks.length > 0) {
     const curIdx = curUri ? state.displayTracks.findIndex((t) => t.uri === curUri) : -1;
     if (curIdx >= 0) {
-      for (let i = 1; i <= 12; i++) {
-        const idx = curIdx + i;
-        if (idx < state.displayTracks.length) {
-          upcoming.push({ track: state.displayTracks[idx], displayIdx: idx });
-        }
+      for (let i = curIdx + 1; i < state.displayTracks.length && upcoming.length < 12; i++) {
+        pushUpcoming({ track: state.displayTracks[i], displayIdx: i });
       }
-    } else {
-      upcoming = state.displayTracks.slice(0, 12).map((track, displayIdx) => ({ track, displayIdx }));
+    } else if (!curUri) {
+      for (let i = 0; i < Math.min(12, state.displayTracks.length); i++) {
+        pushUpcoming({ track: state.displayTracks[i], displayIdx: i });
+      }
     }
+  }
+
+  // 4. Final fallback: any remaining SDK next_tracks (e.g. playback started on phone / external playlist)
+  if (upcoming.length === 0 && sdkNext.length > 0) {
+    sdkNext.forEach((track, sdkIdx) => pushUpcoming({ track, sdkIdx }));
   }
 
   const nextLbl = document.createElement('div');
@@ -7625,7 +9369,31 @@ function renderQueuePopover() {
     frag.appendChild(empty);
   } else {
     for (const item of upcoming) {
-      frag.appendChild(buildQueueRow(item.track, item.displayIdx, false));
+      if (typeof item.displayIdx === 'number' && item.displayIdx >= 0) {
+        frag.appendChild(buildQueueRow(item.track, item.displayIdx, false));
+      } else if (typeof item.queueIdx === 'number' && item.queueIdx >= 0) {
+        frag.appendChild(
+          buildQueueRow(item.track, -1, false, {
+            onPlay: async () => {
+              await playTrackUris(state.playingQueueUris, item.queueIdx, 0);
+              renderQueuePopover();
+            },
+          })
+        );
+      } else {
+        frag.appendChild(
+          buildQueueRow(item.track, -1, false, {
+            onPlay: async () => {
+              if (item.sdkIdx === 0) {
+                await smartNextTrack().catch(() => {});
+              } else {
+                await playQueuedTrack(item.track);
+              }
+              renderQueuePopover();
+            },
+          })
+        );
+      }
     }
   }
 
@@ -7684,9 +9452,16 @@ function buildQueueRow(track, displayIdx, isNow, opts = {}) {
   } else {
     const dur = document.createElement('span');
     dur.className = 'queue-row-dur';
-    dur.textContent = formatDuration(track.duration_ms || 0);
+    dur.textContent = opts.rightText !== undefined ? opts.rightText : formatDuration(track.duration_ms || 0);
     row.appendChild(dur);
   }
+
+  row.addEventListener('contextmenu', (e) => {
+    if (!track?.uri) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openTrackContextMenu(track, e.clientX, e.clientY, { canRemoveFromCurrent: false });
+  });
 
   row.addEventListener('click', async () => {
     if (opts.onPlay) {
@@ -7794,6 +9569,7 @@ async function setMiniMode(enabled) {
 
   closeTrackContextMenu();
   closeQueuePopover();
+  closeDevicesPopover();
   closeSleepTimerPopover();
   closeAllDrawers();
 
@@ -7838,6 +9614,7 @@ async function minimizeFromMiniMode() {
   if (!IS_TAURI || !state.isMiniMode) return;
   closeTrackContextMenu();
   closeQueuePopover();
+  closeDevicesPopover();
   closeSleepTimerPopover();
   closeAllDrawers();
   state.isMiniMode = false;
@@ -7900,22 +9677,24 @@ function renderNowPlayingMeta() {
       img.src = resolvedNowArt;
       img.alt = '';
       els.nowArt.appendChild(img);
-      const seq = ++nowTintSeq;
-      const applyPalette = (pal) => {
-        if (seq !== nowTintSeq || state.isHibernated) return;
-        if (pal && els.appShell) {
-          els.appShell.style.setProperty('--now-tint-a', pal.rgbA);
-          els.appShell.style.setProperty('--now-tint-b', pal.rgbB);
-          els.playerBar?.classList.add('has-now-tint');
-        } else if (els.appShell) {
-          els.appShell.style.removeProperty('--now-tint-a');
-          els.appShell.style.removeProperty('--now-tint-b');
-          els.playerBar?.classList.remove('has-now-tint');
-        }
-      };
-      const cachedPal = getCachedPreblur(nextArtUrl, 'now-tint');
-      if (cachedPal) applyPalette(cachedPal);
-      else extractNowPlayingPalette(nextArtUrl).then(applyPalette);
+      if (state.ambientEffects) {
+        const seq = ++nowTintSeq;
+        const applyPalette = (pal) => {
+          if (seq !== nowTintSeq || state.isHibernated || !state.ambientEffects) return;
+          if (pal && els.appShell) {
+            els.appShell.style.setProperty('--now-tint-a', pal.rgbA);
+            els.appShell.style.setProperty('--now-tint-b', pal.rgbB);
+            els.playerBar?.classList.add('has-now-tint');
+          } else if (els.appShell) {
+            els.appShell.style.removeProperty('--now-tint-a');
+            els.appShell.style.removeProperty('--now-tint-b');
+            els.playerBar?.classList.remove('has-now-tint');
+          }
+        };
+        const cachedPal = getCachedPreblur(nextArtUrl, 'now-tint');
+        if (cachedPal) applyPalette(cachedPal);
+        else extractNowPlayingPalette(nextArtUrl).then(applyPalette);
+      }
     } else {
       els.nowArt.innerHTML = NOW_ART_EMPTY_HTML;
       nowTintSeq++;
@@ -7928,6 +9707,9 @@ function renderNowPlayingMeta() {
     els.btnNowLike.classList.remove('hidden');
     els.btnNowLike.dataset.likeUri = uri;
     applyLikeButtonState(els.btnNowLike, uri);
+  }
+  if (state.activeView === 'lyrics') {
+    renderNowPlayingStage();
   }
   renderMiniPillMeta();
 }
@@ -8026,7 +9808,36 @@ function bindEvents() {
     },
     { passive: true }
   );
+  els.artistContent?.addEventListener(
+    'scroll',
+    () => {
+      els.artistContent.classList.toggle('is-scrolled', els.artistContent.scrollTop > 6);
+    },
+    { passive: true }
+  );
+  els.albumContent?.addEventListener(
+    'scroll',
+    () => {
+      els.albumContent.classList.toggle('is-scrolled', els.albumContent.scrollTop > 6);
+    },
+    { passive: true }
+  );
+  els.discographyContent?.addEventListener(
+    'scroll',
+    () => {
+      els.discographyContent.classList.toggle('is-scrolled', els.discographyContent.scrollTop > 6);
+    },
+    { passive: true }
+  );
+  els.playlistList?.addEventListener(
+    'scroll',
+    () => {
+      els.playlistList.classList.toggle('is-scrolled', els.playlistList.scrollTop > 6);
+    },
+    { passive: true }
+  );
   els.btnArtistBack.addEventListener('click', navigateBack);
+  els.btnDiscogBack?.addEventListener('click', navigateBack);
   els.btnAlbumBack.addEventListener('click', navigateBack);
 
   const openNowPlayingAlbum = (e) => {
@@ -8288,7 +10099,7 @@ function bindEvents() {
 
       if (isFastTrackScrolling) {
         window.clearTimeout(trackScrollSettleTimer);
-        trackScrollSettleTimer = window.setTimeout(settleFastScrollMorph, 130);
+        trackScrollSettleTimer = window.setTimeout(settleFastScrollMorph, 170);
       }
 
       if (virtualScrollRaf) return;
@@ -8296,40 +10107,7 @@ function bindEvents() {
         virtualScrollRaf = 0;
         updateHeroCompactOnScroll();
         renderVirtualTrackWindow(false);
-        if (isGpuVisualMode() && els.playlistView) {
-          const shift = -Math.min(90, Math.round((els.trackList.scrollTop || 0) * 0.22));
-          if (shift !== lastPlaylistParallax) {
-            lastPlaylistParallax = shift;
-            els.playlistView.style.setProperty('--banner-parallax', `${shift}px`);
-          }
-        }
       });
-    },
-    { passive: true }
-  );
-
-  els.albumContent?.addEventListener(
-    'scroll',
-    () => {
-      if (!isGpuVisualMode() || !els.albumView) return;
-      const shift = -Math.min(90, Math.round((els.albumContent.scrollTop || 0) * 0.22));
-      if (shift !== lastAlbumParallax) {
-        lastAlbumParallax = shift;
-        els.albumView.style.setProperty('--banner-parallax', `${shift}px`);
-      }
-    },
-    { passive: true }
-  );
-
-  els.artistContent?.addEventListener(
-    'scroll',
-    () => {
-      if (!isGpuVisualMode() || !els.artistView) return;
-      const shift = -Math.min(90, Math.round((els.artistContent.scrollTop || 0) * 0.22));
-      if (shift !== lastArtistParallax) {
-        lastArtistParallax = shift;
-        els.artistView.style.setProperty('--banner-parallax', `${shift}px`);
-      }
     },
     { passive: true }
   );
@@ -8416,6 +10194,14 @@ function bindEvents() {
       !e.target.closest('#btn-queue')
     ) {
       closeQueuePopover();
+    }
+    if (
+      els.devicesPopover &&
+      !els.devicesPopover.classList.contains('hidden') &&
+      !e.target.closest('#devices-popover') &&
+      !e.target.closest('#btn-connect-pill')
+    ) {
+      closeDevicesPopover();
     }
     if (
       els.trackContextMenu &&
@@ -8515,6 +10301,7 @@ function bindEvents() {
     const willOpen = els.queuePopover.classList.contains('hidden');
     if (willOpen) {
       closeSleepTimerPopover();
+      closeDevicesPopover();
       renderQueuePopover();
       els.queuePopover.classList.remove('hidden');
       els.btnQueue.classList.add('active');
@@ -8524,6 +10311,15 @@ function bindEvents() {
     }
   });
   els.btnCloseQueue?.addEventListener('click', closeQueuePopover);
+  document.querySelectorAll('#queue-popover [data-queue-tab]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const tab = btn.dataset.queueTab === 'history' ? 'history' : 'upnext';
+      if (state.queueTab === tab) return;
+      state.queueTab = tab;
+      renderQueuePopover();
+    });
+  });
 
   // Synced Live Lyrics toggle & close
   els.btnLyrics?.addEventListener('click', () => {
@@ -8531,6 +10327,19 @@ function bindEvents() {
   });
   els.btnLyricsClose?.addEventListener('click', () => {
     closeLyricsView();
+  });
+  els.btnStageToggleArt?.addEventListener('click', () => {
+    state.stageShowArt = !state.stageShowArt;
+    localStorage.setItem('eurydice_stage_art', String(state.stageShowArt));
+    applyStageLayout();
+  });
+  els.stageCover?.addEventListener('click', openNowPlayingAlbum);
+  els.stageAlbum?.addEventListener('click', openNowPlayingAlbum);
+  els.btnStageLike?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const uri = state.playback.current_track_uri;
+    const track = uri ? state.trackIndexByUri.get(uri) || state.playback.current_track_meta : null;
+    if (track) toggleTrackLikeLocal(track);
   });
 
   els.seekSlider.addEventListener('input', () => {
@@ -8576,6 +10385,18 @@ function bindEvents() {
   els.btnMute?.addEventListener('click', () => {
     toggleMute().catch(() => {});
   });
+
+  // Fine-grained mouse wheel volume adjustment (±2% per notch) over the volume control
+  els.volumeSlider?.closest('.volume-wrap')?.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.deltaY) return;
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 2 : -2;
+      setVolumeAndPersist((state.playback.volume_percent || 0) + step);
+    },
+    { passive: false }
+  );
 
   // Floating Mini Player Pill Mode controls & native drag
   els.btnMiniMode?.addEventListener('click', () => {
@@ -8673,30 +10494,19 @@ function bindEvents() {
     }
   });
 
-  els.btnConnectPill.addEventListener('click', async () => {
-    if (state.isDemoMode) {
-      showToast('Playing built-in Web Audio synth preview — click Sign in with Spotify to stream real tracks');
-      return;
-    }
-    await sdkPlayer.activateElement();
-    if (sdkPlayer.connected && sdkPlayer.deviceId) {
-      try {
-        const shouldResume = Boolean(state.playback.is_playing);
-        await invoke('transfer_playback', { deviceId: sdkPlayer.deviceId, play: shouldResume });
-        stopRemotePlaybackPoll();
-        applyPlaybackState({
-          is_active_local: true,
-          remote_device_id: null,
-          remote_device_name: null,
-          status_message: state.playback.device_name,
-        });
-        showToast(`Switched audio to ${state.playback.device_name}`);
-      } catch (err) {
-        showToast(`Transfer warning: ${err}`, 'error');
-      }
+  els.btnConnectPill.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const isHidden = els.devicesPopover?.classList.contains('hidden');
+    if (isHidden) {
+      await openDevicesPopover();
     } else {
-      await connectSdkPlayer(true, { force: true });
+      closeDevicesPopover();
     }
+  });
+  els.btnCloseDevices?.addEventListener('click', closeDevicesPopover);
+  els.btnRefreshDevices?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    refreshDevicesList();
   });
 
   async function performLogout() {
@@ -8731,6 +10541,7 @@ function bindEvents() {
       return;
     }
     closeQueuePopover();
+    closeDevicesPopover();
     closeSleepTimerPopover();
     closeTrackContextMenu();
     closeMixesDrawer();
@@ -8748,6 +10559,8 @@ function bindEvents() {
     if (logoutBtn) {
       logoutBtn.textContent = state.isDemoMode ? 'Exit Demo' : 'Sign Out';
     }
+    const ambientToggle = document.getElementById('toggle-ambient-effects');
+    if (ambientToggle) ambientToggle.checked = Boolean(state.ambientEffects);
     const liveToggle = document.getElementById('toggle-live-unfocused');
     if (liveToggle) liveToggle.checked = Boolean(state.liveWhenUnfocused);
     const idleTrimToggle = document.getElementById('toggle-idle-trim');
@@ -8775,6 +10588,12 @@ function bindEvents() {
     els.settingsModal.classList.remove('hidden');
     clampFloatingDrawer(els.settingsModal);
     els.btnOpenSettings.classList.add('active');
+  });
+
+  document.getElementById('toggle-ambient-effects')?.addEventListener('change', (e) => {
+    const enabled = Boolean(e.target.checked);
+    applyVisualStyle(enabled);
+    showToast(enabled ? 'Ambient lighting & projections enabled' : 'Minimal mode enabled');
   });
 
   document.getElementById('toggle-live-unfocused')?.addEventListener('change', (e) => {
@@ -8951,6 +10770,10 @@ function bindEvents() {
       }
       if (els.trackContextMenu && !els.trackContextMenu.classList.contains('hidden')) {
         closeTrackContextMenu();
+        return;
+      }
+      if (els.devicesPopover && !els.devicesPopover.classList.contains('hidden')) {
+        closeDevicesPopover();
         return;
       }
       if (els.sleepTimerPopover && !els.sleepTimerPopover.classList.contains('hidden')) {

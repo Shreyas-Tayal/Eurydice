@@ -1,6 +1,6 @@
 [package]
 name = "eurydice"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lightweight native Windows desktop Spotify client"
 authors = ["Eurydice"]
 edition = "2021"

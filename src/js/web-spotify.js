@@ -699,6 +699,21 @@ export function createWebSpotifyBackend() {
         return null;
       }
 
+      case 'get_available_devices': {
+        const data = await apiRequest('GET', `${API_BASE}/me/player/devices`);
+        const raw = Array.isArray(data?.devices) ? data.devices : [];
+        return raw
+          .filter((d) => d && d.id)
+          .map((d) => ({
+            id: d.id,
+            name: d.name || 'Spotify Device',
+            device_type: d.type || 'Computer',
+            is_active: Boolean(d.is_active),
+            is_restricted: Boolean(d.is_restricted),
+            volume_percent: typeof d.volume_percent === 'number' ? d.volume_percent : null,
+          }));
+      }
+
       case 'transfer_playback':
         await apiRequest('PUT', `${API_BASE}/me/player`, {
           body: { device_ids: [args.deviceId], play: Boolean(args.play) },

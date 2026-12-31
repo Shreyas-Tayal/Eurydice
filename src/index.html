@@ -653,15 +653,29 @@
             </div>
           </div>
 
-          <!-- Artist Discography View -->
+          <!-- Artist Detail View -->
           <div id="artist-view" class="view-pane artist-view-pane hidden">
-            <button id="btn-artist-back" class="btn btn-ghost btn-sm album-back-btn" type="button">← Back</button>
+            <div class="subview-topbar">
+              <button id="btn-artist-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
+            </div>
             <div id="artist-content" class="subview-scroll album-scroll"></div>
+          </div>
+
+          <!-- Artist Discography Full View (Spotify-style songs & grid) -->
+          <div id="discography-view" class="view-pane discog-view-pane hidden">
+            <div class="subview-topbar discog-topbar">
+              <button id="btn-discog-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
+              <span id="discog-topbar-title" class="discog-topbar-title">Discography</span>
+              <div id="discog-topbar-controls" class="discog-topbar-controls"></div>
+            </div>
+            <div id="discography-content" class="subview-scroll discog-scroll"></div>
           </div>
 
           <!-- Album Detail View -->
           <div id="album-view" class="view-pane album-view-pane hidden">
-            <button id="btn-album-back" class="btn btn-ghost btn-sm album-back-btn" type="button">← Back</button>
+            <div class="subview-topbar">
+              <button id="btn-album-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
+            </div>
             <div id="album-content" class="subview-scroll album-scroll"></div>
           </div>
 
@@ -673,7 +687,7 @@
             <div id="moods-content" class="subview-scroll moods-scroll"></div>
           </div>
 
-          <!-- Synced Live Lyrics View -->
+          <!-- Now Playing Focus Stage & Synced Live Lyrics View -->
           <div id="lyrics-view" class="view-pane lyrics-view-pane hidden">
             <div class="lyrics-floating-controls">
               <div id="lyrics-offset-group" class="lyrics-offset-pill hidden" role="group" aria-label="Lyric timing offset">
@@ -682,10 +696,41 @@
                 <button id="btn-lyrics-offset-plus" class="lyrics-offset-btn" type="button" data-tooltip="Lyrics later (+0.5s) ]" aria-label="Shift lyrics 0.5 seconds later">+</button>
               </div>
               <button id="btn-lyrics-sync" class="btn btn-secondary btn-xs hidden" type="button">Sync</button>
-              <button id="btn-lyrics-close" class="icon-btn" type="button" data-tooltip="Close lyrics (Esc)" aria-label="Close lyrics">✕</button>
+              <button id="btn-stage-toggle-art" class="icon-btn" type="button" data-tooltip="Toggle album art panel" aria-label="Toggle album art panel" aria-pressed="true">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                  <line x1="11" y1="4" x2="11" y2="20" />
+                </svg>
+              </button>
+              <button id="btn-lyrics-close" class="icon-btn" type="button" data-tooltip="Close stage (Esc)" aria-label="Close Now Playing stage">✕</button>
             </div>
-            <div id="lyrics-scroll" class="subview-scroll lyrics-scroll">
-              <div id="lyrics-body" class="lyrics-body"></div>
+            <div class="lyrics-stage-layout">
+              <aside id="stage-art-col" class="stage-art-col" aria-label="Now playing artwork">
+                <div id="stage-cover" class="stage-cover" role="button" tabindex="0" title="Open album">
+                  <span class="stage-cover-empty" aria-hidden="true">♪</span>
+                </div>
+                <div class="stage-meta">
+                  <div class="stage-title-row">
+                    <h2 id="stage-title" class="stage-title">Nothing playing</h2>
+                    <button
+                      id="btn-stage-like"
+                      class="like-btn stage-like-btn hidden"
+                      type="button"
+                      data-tooltip="Save to Liked Songs"
+                      aria-label="Save to Liked Songs"
+                    >
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+                      </svg>
+                    </button>
+                  </div>
+                  <div id="stage-artists" class="stage-artists"></div>
+                  <button id="stage-album" class="stage-album hidden" type="button"></button>
+                </div>
+              </aside>
+              <div id="lyrics-scroll" class="subview-scroll lyrics-scroll">
+                <div id="lyrics-body" class="lyrics-body"></div>
+              </div>
             </div>
           </div>
         </main>
@@ -880,6 +925,14 @@
 
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
+                    <span class="settings-toggle-title">Ambient lighting &amp; projections</span>
+                    <span class="settings-toggle-sub">Corner lamps, cover-art glow &amp; tinted glass. Turn off for Minimal mode.</span>
+                  </div>
+                  <input id="toggle-ambient-effects" class="settings-switch" type="checkbox" checked />
+                </label>
+
+                <label class="settings-toggle-row">
+                  <div class="settings-toggle-copy">
                     <span class="settings-toggle-title">Keep UI live when unfocused</span>
                     <span class="settings-toggle-sub">Keep progress updating while visible behind other windows (still hibernates when minimized).</span>
                   </div>
@@ -1038,8 +1091,8 @@
               id="btn-repeat"
               class="icon-btn repeat-toggle-btn"
               type="button"
-              data-tooltip="Repeat: Off"
-              aria-label="Toggle repeat mode"
+              data-tooltip="Repeat song: Off (R)"
+              aria-label="Repeat current song"
               aria-pressed="false"
             >
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1077,8 +1130,8 @@
             id="btn-lyrics"
             class="icon-btn lyrics-toggle-btn"
             type="button"
-            data-tooltip="Lyrics"
-            aria-label="Toggle lyrics"
+            data-tooltip="Now Playing stage & lyrics (L)"
+            aria-label="Toggle Now Playing stage and lyrics"
             aria-pressed="false"
           >
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1128,7 +1181,9 @@
             id="btn-connect-pill"
             class="connect-pill"
             type="button"
-            data-tooltip="Connected device"
+            data-tooltip="Switch playback device"
+            aria-haspopup="dialog"
+            aria-expanded="false"
           >
             <span id="connect-icon" class="connect-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1186,13 +1241,47 @@
           </div>
         </div>
 
-        <!-- Up Next Queue Popover -->
-        <div id="queue-popover" class="queue-popover hidden" role="dialog" aria-label="Up Next queue">
+        <!-- Up Next & History Queue Popover -->
+        <div id="queue-popover" class="queue-popover hidden" role="dialog" aria-label="Queue and listening history">
           <div class="queue-popover-header">
-            <span>Up Next</span>
+            <div class="queue-tabs" role="tablist" aria-label="Queue views">
+              <button
+                id="tab-queue-upnext"
+                class="queue-tab active"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                data-queue-tab="upnext"
+              >Up Next</button>
+              <button
+                id="tab-queue-history"
+                class="queue-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-queue-tab="history"
+              >History</button>
+            </div>
             <button id="btn-close-queue" class="icon-btn icon-btn-xs" type="button" aria-label="Close queue">✕</button>
           </div>
           <div id="queue-popover-body" class="queue-popover-body"></div>
+        </div>
+
+        <!-- Spotify Connect Device Switcher Popover -->
+        <div id="devices-popover" class="devices-popover hidden" role="dialog" aria-label="Connect to a device">
+          <div class="queue-popover-header">
+            <span>Connect to a device</span>
+            <div class="devices-header-actions">
+              <button id="btn-refresh-devices" class="icon-btn icon-btn-xs" type="button" title="Refresh devices" aria-label="Refresh devices">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                </svg>
+              </button>
+              <button id="btn-close-devices" class="icon-btn icon-btn-xs" type="button" aria-label="Close device picker">✕</button>
+            </div>
+          </div>
+          <div id="devices-popover-body" class="devices-popover-body"></div>
         </div>
       </footer>
 

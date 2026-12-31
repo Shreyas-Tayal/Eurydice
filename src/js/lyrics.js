@@ -76,7 +76,7 @@ export function findActiveLineIndex(lines, positionMs) {
 /**
  * Creates a self-contained Lyrics view controller.
  */
-export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, onRetry }) {
+export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, onRetry, onFindSheetMusic }) {
   let syncedLines = [];
   let lineEls = [];
   let activeIdx = -1;
@@ -201,7 +201,82 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
     bodyEl.appendChild(wrap);
   }
 
-  function renderResult(result, currentPosMs = 0) {
+  function renderInstrumental(trackMeta = null) {
+    clear();
+    if (!bodyEl) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'instrumental-stage';
+
+    const staff = document.createElement('div');
+    staff.className = 'instrumental-staff-wrap';
+    staff.setAttribute('aria-hidden', 'true');
+    staff.innerHTML = `
+      <svg class="instrumental-staff-svg" viewBox="0 0 360 116" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <g class="staff-lines" stroke="currentColor" stroke-width="1.15" opacity="0.28">
+          <line x1="12" y1="30" x2="348" y2="30" />
+          <line x1="12" y1="43" x2="348" y2="43" />
+          <line x1="12" y1="56" x2="348" y2="56" />
+          <line x1="12" y1="69" x2="348" y2="69" />
+          <line x1="12" y1="82" x2="348" y2="82" />
+          <line x1="178" y1="30" x2="178" y2="82" opacity="0.7" />
+          <line x1="340" y1="30" x2="340" y2="82" opacity="0.7" />
+          <line x1="346" y1="30" x2="346" y2="82" stroke-width="2.4" opacity="0.85" />
+        </g>
+        <g class="staff-clef" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M44 95 C38 95 34 90 36 85 C38 80 45 81 45 87 C45 92 40 96 47 96 C54 96 55 86 52 72 L42 26 C40 16 46 10 51 14 C56 18 54 31 44 42 C33 53 26 62 29 73 C32 82 44 85 53 80 C62 75 64 62 56 56 C49 51 39 55 39 64 C39 70 44 74 49 72" stroke-width="2.4" />
+        </g>
+        <g class="staff-note staff-note--1" fill="currentColor" stroke="currentColor">
+          <ellipse cx="98" cy="69" rx="6.2" ry="4.5" transform="rotate(-18 98 69)" stroke="none" />
+          <line x1="103.5" y1="67" x2="103.5" y2="32" stroke-width="1.8" stroke-linecap="round" />
+        </g>
+        <g class="staff-note staff-note--2" fill="currentColor" stroke="currentColor">
+          <ellipse cx="132" cy="56" rx="6.2" ry="4.5" transform="rotate(-18 132 56)" stroke="none" />
+          <line x1="137.5" y1="54" x2="137.5" y2="21" stroke-width="1.8" stroke-linecap="round" />
+          <ellipse cx="156" cy="49.5" rx="6.2" ry="4.5" transform="rotate(-18 156 49.5)" stroke="none" />
+          <line x1="161.5" y1="47.5" x2="161.5" y2="16" stroke-width="1.8" stroke-linecap="round" />
+          <polygon points="136.8,20 162.3,14.5 162.3,19.5 136.8,25" stroke="none" />
+        </g>
+        <g class="staff-note staff-note--3" fill="currentColor" stroke="currentColor">
+          <ellipse cx="212" cy="43" rx="6.2" ry="4.5" transform="rotate(-18 212 43)" stroke="none" />
+          <line x1="206.5" y1="45" x2="206.5" y2="80" stroke-width="1.8" stroke-linecap="round" />
+        </g>
+        <g class="staff-note staff-note--4" fill="currentColor" stroke="currentColor">
+          <ellipse cx="250" cy="62.5" rx="6.2" ry="4.5" transform="rotate(-18 250 62.5)" stroke="none" />
+          <line x1="255.5" y1="60.5" x2="255.5" y2="27" stroke-width="1.8" stroke-linecap="round" />
+          <ellipse cx="278" cy="56" rx="6.2" ry="4.5" transform="rotate(-18 278 56)" stroke="none" />
+          <line x1="283.5" y1="54" x2="283.5" y2="21" stroke-width="1.8" stroke-linecap="round" />
+          <polygon points="254.8,26 284.3,19.5 284.3,24.5 254.8,31" stroke="none" />
+        </g>
+        <g class="staff-note staff-note--5" fill="currentColor" stroke="currentColor">
+          <ellipse cx="314" cy="49.5" rx="6.2" ry="4.5" transform="rotate(-18 314 49.5)" fill="none" stroke-width="2" />
+          <line x1="319.5" y1="47.5" x2="319.5" y2="16" stroke-width="1.8" stroke-linecap="round" />
+        </g>
+      </svg>
+    `;
+
+    const title = document.createElement('h3');
+    title.className = 'lyrics-empty-title';
+    title.textContent = 'Instrumental';
+
+    const sub = document.createElement('p');
+    sub.className = 'lyrics-empty-sub';
+    sub.textContent = 'No vocals — sit back and enjoy the music.';
+
+    wrap.append(staff, title, sub);
+
+    if (typeof onFindSheetMusic === 'function' && trackMeta?.name) {
+      const sheetBtn = document.createElement('button');
+      sheetBtn.type = 'button';
+      sheetBtn.className = 'btn btn-secondary btn-sm instrumental-sheet-btn';
+      sheetBtn.textContent = 'Find Sheet Music ↗';
+      sheetBtn.addEventListener('click', () => onFindSheetMusic(trackMeta));
+      wrap.appendChild(sheetBtn);
+    }
+
+    bodyEl.appendChild(wrap);
+  }
+
+  function renderResult(result, currentPosMs = 0, trackMeta = null) {
     clear();
     if (!bodyEl) return;
     if (!result || !result.found) {
@@ -213,7 +288,7 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
       return { mode: 'none' };
     }
     if (result.instrumental) {
-      renderEmpty('Instrumental', 'Enjoy the music — this track has no vocals.', false);
+      renderInstrumental(trackMeta);
       return { mode: 'instrumental' };
     }
 
@@ -240,6 +315,7 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
           btn.innerHTML =
             '<span class="lyric-break-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
         } else {
+          btn.dir = 'auto';
           btn.textContent = line.text;
         }
         btn.addEventListener('click', () => {
@@ -264,8 +340,10 @@ export function createLyricsController({ scrollEl, bodyEl, syncBtnEl, onSeek, on
       list.className = 'lyrics-lines is-plain';
       for (const rawLine of result.plain_lyrics.split(/\r?\n/)) {
         const p = document.createElement('p');
-        p.className = rawLine.trim() ? 'lyric-line-plain' : 'lyric-line-spacer';
-        p.textContent = rawLine.trim() || '\u00A0';
+        const trimmed = rawLine.trim();
+        p.className = trimmed ? 'lyric-line-plain' : 'lyric-line-spacer';
+        if (trimmed) p.dir = 'auto';
+        p.textContent = trimmed || '\u00A0';
         list.appendChild(p);
       }
       bodyEl.appendChild(list);

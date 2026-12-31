@@ -47,6 +47,17 @@ function loadSpotifySdk() {
   return sdkLoadPromise;
 }
 
+// Human hearing is logarithmic, while Spotify Web Playback SDK setVolume(0..1) is linear.
+// A 1.8 power curve tames the loud low end without dropping into a dead zone, keeping fine control at low volumes.
+const VOLUME_CURVE_EXPONENT = 1.8;
+
+function percentToSdkVolume(percent) {
+  const n = Math.max(0, Math.min(100, Number(percent) || 0)) / 100;
+  if (n <= 0) return 0;
+  if (n >= 1) return 1;
+  return Math.pow(n, VOLUME_CURVE_EXPONENT);
+}
+
 export class SpotifySdkPlayer {
   constructor({ getAccessToken, onStateChange, onError, onBecameInactive }) {
     this.getAccessToken = getAccessToken;
@@ -83,7 +94,7 @@ export class SpotifySdkPlayer {
     const runPromise = (async () => {
       try {
         const Spotify = await loadSpotifySdk();
-        const initialVolume = Math.max(0, Math.min(1, (volumePercent ?? 80) / 100));
+        const initialVolume = percentToSdkVolume(volumePercent ?? 80);
 
         let rejectTokenFailure = null;
         const player = new Spotify.Player({
@@ -178,6 +189,24 @@ export class SpotifySdkPlayer {
             }
             this.isActiveDevice = true;
             const cur = sdkState.track_window?.current_track;
+            const mapSdkTrack = (t) =>
+              t
+                ? {
+                    uri: t.uri,
+                    name: t.name,
+                    artists: (t.artists || []).map((a) => a.name),
+                    artist_ids: (t.artists || [])
+                      .map((a) => a.uri?.split(':').pop())
+                      .filter(Boolean),
+                    album_name: t.album?.name || '',
+                    album_id: t.album?.uri?.split(':').pop() || null,
+                    album_art_url: t.album?.images?.[0]?.url || null,
+                    duration_ms: t.duration_ms ?? 0,
+                  }
+                : null;
+            const nextTracks = Array.isArray(sdkState.track_window?.next_tracks)
+              ? sdkState.track_window.next_tracks.map(mapSdkTrack).filter((t) => t && t.uri)
+              : [];
             const repeatMap = ['off', 'context', 'track'];
             const repeatMode =
               typeof sdkState.repeat_mode === 'number' ? repeatMap[sdkState.repeat_mode] || 'off' : undefined;
@@ -193,18 +222,11 @@ export class SpotifySdkPlayer {
               current_track_uri: cur?.uri ?? null,
               current_track_meta: cur
                 ? {
-                    uri: cur.uri,
-                    name: cur.name,
-                    artists: (cur.artists || []).map((a) => a.name),
-                    artist_ids: (cur.artists || [])
-                      .map((a) => a.uri?.split(':').pop())
-                      .filter(Boolean),
-                    album_name: cur.album?.name || '',
-                    album_id: cur.album?.uri?.split(':').pop() || null,
-                    album_art_url: cur.album?.images?.[0]?.url || null,
+                    ...mapSdkTrack(cur),
                     duration_ms: sdkState.duration ?? cur.duration_ms ?? 0,
                   }
                 : null,
+              next_tracks: nextTracks,
               status_message: this.deviceName,
             });
           });
@@ -256,6 +278,12 @@ export class SpotifySdkPlayer {
     await this.player.pause();
   }
 
+  async resume() {
+    if (!this.player) return;
+    await this.activateElement();
+    await this.player.resume();
+  }
+
   async nextTrack() {
     if (!this.player) throw new Error('Audio player is not connected yet.');
     await this.player.nextTrack();
@@ -273,8 +301,7 @@ export class SpotifySdkPlayer {
 
   async setVolume(percent) {
     if (!this.player) return;
-    const clamped = Math.max(0, Math.min(100, percent)) / 100;
-    await this.player.setVolume(clamped);
+    await this.player.setVolume(percentToSdkVolume(percent));
   }
 
   disconnect() {

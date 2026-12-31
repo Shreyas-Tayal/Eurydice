@@ -8,6 +8,7 @@ mod win32 {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
     const BTN_PREV: u32 = 1001;
@@ -190,6 +191,17 @@ mod win32 {
         ) -> isize;
     }
 
+    #[derive(Clone, Copy)]
+    struct TaskbarButtonsSnapshot {
+        taskbar: *mut ITaskbarList3,
+        hwnd: *mut c_void,
+        icon_prev: *mut c_void,
+        icon_play: *mut c_void,
+        icon_pause: *mut c_void,
+        icon_next: *mut c_void,
+        is_playing: bool,
+    }
+
     struct TaskbarState {
         taskbar: *mut ITaskbarList3,
         hwnd: *mut c_void,
@@ -198,8 +210,23 @@ mod win32 {
         icon_pause: *mut c_void,
         icon_next: *mut c_void,
         is_playing: bool,
-        wm_taskbar_created: u32,
     }
+
+    impl TaskbarState {
+        fn snapshot(&self) -> TaskbarButtonsSnapshot {
+            TaskbarButtonsSnapshot {
+                taskbar: self.taskbar,
+                hwnd: self.hwnd,
+                icon_prev: self.icon_prev,
+                icon_play: self.icon_play,
+                icon_pause: self.icon_pause,
+                icon_next: self.icon_next,
+                is_playing: self.is_playing,
+            }
+        }
+    }
+
+    static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
     impl Drop for TaskbarState {
         fn drop(&mut self) {
@@ -334,7 +361,7 @@ mod win32 {
         }
     }
 
-    fn make_buttons(st: &TaskbarState) -> [ThumbButton; 3] {
+    fn make_buttons(st: TaskbarButtonsSnapshot) -> [ThumbButton; 3] {
         let (play_icon, play_tip) = if st.is_playing {
             (st.icon_pause, "Pause")
         } else {
@@ -369,7 +396,7 @@ mod win32 {
         ]
     }
 
-    unsafe fn add_buttons(st: &TaskbarState) {
+    unsafe fn add_buttons(st: TaskbarButtonsSnapshot) {
         if st.taskbar.is_null() || st.hwnd.is_null() {
             return;
         }
@@ -385,7 +412,7 @@ mod win32 {
         }
     }
 
-    unsafe fn update_buttons(st: &TaskbarState) {
+    unsafe fn update_buttons(st: TaskbarButtonsSnapshot) {
         if st.taskbar.is_null() || st.hwnd.is_null() {
             return;
         }
@@ -446,18 +473,26 @@ mod win32 {
                 drop(Box::from_raw(dw_ref_data as *mut AppHandle));
             }
             TASKBAR_STATE.with(|cell| {
-                *cell.borrow_mut() = None;
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    *guard = None;
+                }
             });
             return DefSubclassProc(hwnd, u_msg, w_param, l_param);
         } else {
-            // Re-register buttons if Explorer restarts (`TaskbarButtonCreated`)
-            TASKBAR_STATE.with(|cell| {
-                if let Some(ref st) = *cell.borrow() {
-                    if st.wm_taskbar_created != 0 && u_msg == st.wm_taskbar_created {
-                        add_buttons(st);
-                    }
+            // Re-register buttons if Explorer restarts (`TaskbarButtonCreated`).
+            // Check AtomicU32 first so normal Win32 messages never touch RefCell, and always
+            // drop the borrow before invoking COM (which pumps messages re-entrantly on STA).
+            let created_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+            if created_msg != 0 && u_msg == created_msg {
+                let snap = TASKBAR_STATE.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(TaskbarState::snapshot))
+                });
+                if let Some(snap) = snap {
+                    add_buttons(snap);
                 }
-            });
+            }
         }
 
         DefSubclassProc(hwnd, u_msg, w_param, l_param)
@@ -528,6 +563,7 @@ mod win32 {
 
                 let msg_name: Vec<u16> = "TaskbarButtonCreated\0".encode_utf16().collect();
                 let wm_taskbar_created = RegisterWindowMessageW(msg_name.as_ptr());
+                WM_TASKBAR_CREATED.store(wm_taskbar_created, Ordering::Relaxed);
 
                 let st = TaskbarState {
                     taskbar,
@@ -537,8 +573,8 @@ mod win32 {
                     icon_pause,
                     icon_next,
                     is_playing: false,
-                    wm_taskbar_created,
                 };
+                let snap = st.snapshot();
 
                 let boxed_app = Box::into_raw(Box::new(app_handle)) as usize;
                 if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, boxed_app) == 0 {
@@ -547,27 +583,38 @@ mod win32 {
                     return;
                 }
 
-                add_buttons(&st);
-
+                // Store state first, drop borrow, then call COM (COM pumps messages on STA)
                 TASKBAR_STATE.with(|cell| {
-                    *cell.borrow_mut() = Some(st);
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        *guard = Some(st);
+                    }
                 });
+
+                add_buttons(snap);
             }
         });
     }
 
     pub fn set_playing(window: WebviewWindow, is_playing: bool) {
         let _ = window.run_on_main_thread(move || {
-            TASKBAR_STATE.with(|cell| {
-                if let Some(ref mut st) = *cell.borrow_mut() {
-                    if st.is_playing != is_playing {
-                        st.is_playing = is_playing;
-                        unsafe {
-                            update_buttons(st);
-                        }
-                    }
+            // Copy handles out and release RefCell borrow BEFORE calling COM
+            // (ITaskbarList3::ThumbBarUpdateButtons pumps Win32 messages re-entrantly on STA).
+            let snap = TASKBAR_STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return None;
+                };
+                let st = guard.as_mut()?;
+                if st.is_playing == is_playing {
+                    return None;
                 }
+                st.is_playing = is_playing;
+                Some(st.snapshot())
             });
+            if let Some(snap) = snap {
+                unsafe {
+                    update_buttons(snap);
+                }
+            }
         });
     }
 }

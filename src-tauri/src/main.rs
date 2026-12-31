@@ -4,7 +4,8 @@
 fn main() {
     // Allow Spotify Web Playback SDK remote Connect playback without user-gesture blocks,
     // and trim unused Chromium subsystems for lower RAM. GPU acceleration is user-toggleable
-    // in Settings (stored in %LOCALAPPDATA%\Eurydice\settings.json, default off for lowest RAM).
+    // in Settings (stored in %LOCALAPPDATA%\Eurydice\settings.json, default on for smooth UI;
+    // toggle off for ~52 MB software mode).
     // Always re-apply from settings unless an explicit EURYDICE_WEBVIEW2_ARGS override is set
     // (so app.restart() picks up the newly toggled GPU flag instead of inheriting the old env).
     if let Ok(custom) = std::env::var("EURYDICE_WEBVIEW2_ARGS") {

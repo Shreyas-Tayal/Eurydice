@@ -7,17 +7,19 @@ mod spotify_api;
 mod taskbar_controls;
 
 use auth::AuthManager;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use config::{AppPaths, AppSettings};
 use lyrics::LyricsResult;
 use mixes_bridge::{DiscoveredMix, MixesBridgeStatus, RefreshMixesResult};
 use serde::Serialize;
 use spotify_api::{
     AlbumDetail, ArtistDetail, PlaylistSummary, RemotePlaybackState, SearchResults, SpotifyApi,
-    TrackItem, UserProfile,
+    SpotifyDevice, TrackItem, UserProfile,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 use tokio::sync::RwLock;
 
@@ -328,6 +330,12 @@ async fn remote_player_command(
 }
 
 #[tauri::command]
+async fn get_available_devices(state: State<'_, AppState>) -> Result<Vec<SpotifyDevice>, String> {
+    let client_id = state.settings.read().await.client_id.clone();
+    state.api.get_available_devices(&client_id).await
+}
+
+#[tauri::command]
 async fn transfer_playback(
     device_id: String,
     play: Option<bool>,
@@ -482,6 +490,64 @@ fn set_taskbar_playing(is_playing: bool, window: tauri::WebviewWindow) {
 #[tauri::command]
 fn set_window_title(title: String, window: tauri::WebviewWindow) {
     let _ = window.set_title(&title);
+}
+
+fn image_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .expect("failed to build image reqwest client")
+    })
+}
+
+fn is_allowed_cover_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "scdn.co"
+        || h.ends_with(".scdn.co")
+        || h == "spotifycdn.com"
+        || h.ends_with(".spotifycdn.com")
+        || h == "spotify.com"
+        || h.ends_with(".spotify.com")
+}
+
+/// Fetches a Spotify CDN cover image natively (bypassing browser CORS restrictions) and returns
+/// a `data:` URL so `preblurCoverArt()` can pre-blur it once offscreen instead of running a live
+/// full-screen CSS `filter: blur()` on every repaint.
+#[tauri::command]
+async fn fetch_image_data_url(url: String) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "Invalid image URL".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Only HTTPS cover URLs are allowed".into());
+    }
+    let host = parsed.host_str().ok_or("Missing image host")?;
+    if !is_allowed_cover_host(host) {
+        return Err("Disallowed image host".into());
+    }
+    let resp = image_http_client()
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("Cover fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Cover HTTP {}", resp.status().as_u16()));
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("image/jpeg").trim().to_string())
+        .filter(|s| s.starts_with("image/"))
+        .unwrap_or_else(|| "image/jpeg".to_string());
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Cover read failed: {e}"))?;
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err("Cover image size out of bounds".into());
+    }
+    Ok(format!("data:{mime};base64,{}", BASE64_STANDARD.encode(&bytes)))
 }
 
 #[tauri::command]
@@ -954,7 +1020,11 @@ pub fn run() {
                         state.trim_gen.fetch_add(1, Ordering::Relaxed);
                         if state.pending_restore_bounds.swap(false, Ordering::Relaxed) {
                             if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
-                                restore_saved_full_bounds(&wv, &state);
+                                let wv_clone = wv.clone();
+                                let _ = wv.run_on_main_thread(move || {
+                                    let st = wv_clone.state::<AppState>();
+                                    restore_saved_full_bounds(&wv_clone, &st);
+                                });
                             }
                         }
                     }
@@ -981,6 +1051,7 @@ pub fn run() {
             trim_background_memory,
             set_taskbar_playing,
             set_window_title,
+            fetch_image_data_url,
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
@@ -1003,6 +1074,7 @@ pub fn run() {
             start_playback,
             get_remote_playback_state,
             remote_player_command,
+            get_available_devices,
             transfer_playback,
             add_to_queue,
             create_playlist,

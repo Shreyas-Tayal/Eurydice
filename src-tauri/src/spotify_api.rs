@@ -117,6 +117,16 @@ pub struct RemotePlaybackState {
     pub track: Option<TrackItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifyDevice {
+    pub id: String,
+    pub name: String,
+    pub device_type: String,
+    pub is_active: bool,
+    pub is_restricted: bool,
+    pub volume_percent: Option<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SpotifyApi {
     http: reqwest::Client,
@@ -802,7 +812,34 @@ impl SpotifyApi {
         Ok(())
     }
 
-    /// Transfers active Spotify Connect playback to this Eurydice device.
+    /// Lists all active Spotify Connect devices available on the user's account.
+    pub async fn get_available_devices(&self, client_id: &str) -> Result<Vec<SpotifyDevice>, String> {
+        let raw: RawDevicesResponse = self
+            .get_json(&format!("{API_BASE}/me/player/devices"), client_id)
+            .await?;
+        let devices = raw
+            .devices
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|d| {
+                let id = d.id?;
+                if id.is_empty() {
+                    return None;
+                }
+                Some(SpotifyDevice {
+                    id,
+                    name: d.name.unwrap_or_else(|| "Spotify Device".to_string()),
+                    device_type: d.device_type.unwrap_or_else(|| "Computer".to_string()),
+                    is_active: d.is_active.unwrap_or(false),
+                    is_restricted: d.is_restricted.unwrap_or(false),
+                    volume_percent: d.volume_percent,
+                })
+            })
+            .collect();
+        Ok(devices)
+    }
+
+    /// Transfers active Spotify Connect playback to a Spotify device.
     pub async fn transfer_playback(
         &self,
         client_id: &str,
@@ -1486,7 +1523,14 @@ struct RawPlaybackDevice {
     name: Option<String>,
     #[serde(rename = "type")]
     device_type: Option<String>,
+    is_active: Option<bool>,
+    is_restricted: Option<bool>,
     volume_percent: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDevicesResponse {
+    devices: Option<Vec<RawPlaybackDevice>>,
 }
 
 #[derive(Debug, Deserialize)]

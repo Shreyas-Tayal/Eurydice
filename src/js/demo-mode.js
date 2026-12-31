@@ -135,7 +135,8 @@ export class DemoSynthPlayer {
 
   computeMasterGain() {
     const v = Math.max(0, Math.min(100, this.volumePercent)) / 100;
-    return v * v * 0.24;
+    if (v <= 0) return 0;
+    return Math.pow(v, 1.8) * 0.25;
   }
 
   emitState() {
@@ -209,7 +210,11 @@ export class DemoSynthPlayer {
       this.lastTickAt = now;
       this.positionMs += delta;
       if (this.positionMs >= this.durationMs) {
-        if (this.repeatMode === 'track') {
+        if (this.repeatMode === 'once') {
+          this.repeatMode = 'off';
+          this.onStateChange({ repeat_mode: 'off' });
+          this.seek(0);
+        } else if (this.repeatMode === 'track') {
           this.seek(0);
         } else {
           this.nextTrack();
@@ -355,7 +360,7 @@ export class DemoSynthPlayer {
   }
 
   setRepeatMode(mode) {
-    this.repeatMode = mode === 'track' || mode === 'context' ? mode : 'off';
+    this.repeatMode = mode === 'once' || mode === 'track' ? mode : 'off';
   }
 
   async setVolume(percent) {

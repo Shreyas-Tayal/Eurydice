@@ -14,7 +14,7 @@ pub struct AppSettings {
     pub device_name: String,
     #[serde(default = "default_volume")]
     pub volume_percent: u8,
-    #[serde(default)]
+    #[serde(default = "default_gpu_enabled")]
     pub gpu_enabled: bool,
 }
 
@@ -30,6 +30,10 @@ fn default_volume() -> u8 {
     80
 }
 
+fn default_gpu_enabled() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -37,7 +41,7 @@ impl Default for AppSettings {
             redirect_port: DEFAULT_REDIRECT_PORT,
             device_name: DEFAULT_DEVICE_NAME.to_string(),
             volume_percent: 80,
-            gpu_enabled: false,
+            gpu_enabled: true,
         }
     }
 }
@@ -46,14 +50,14 @@ impl Default for AppSettings {
 /// initializes so `main.rs` can set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` prior to launch.
 pub fn read_gpu_enabled_early() -> bool {
     let Some(base) = dirs::data_local_dir() else {
-        return false;
+        return true;
     };
     let path = base.join("Eurydice").join("settings.json");
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
         .map(|s| s.gpu_enabled)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 impl AppSettings {
