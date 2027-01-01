@@ -1,3 +1,4 @@
+mod audio_devices;
 mod auth;
 mod config;
 mod lyrics;
@@ -6,6 +7,7 @@ mod mixes_bridge;
 mod spotify_api;
 mod taskbar_controls;
 
+use audio_devices::AudioOutputDevice;
 use auth::AuthManager;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -336,6 +338,20 @@ async fn get_available_devices(state: State<'_, AppState>) -> Result<Vec<Spotify
 }
 
 #[tauri::command]
+async fn get_audio_outputs() -> Result<Vec<AudioOutputDevice>, String> {
+    tokio::task::spawn_blocking(audio_devices::list_audio_outputs)
+        .await
+        .map_err(|e| format!("Audio device task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn set_default_audio_output(device_id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || audio_devices::set_default_audio_output(&device_id))
+        .await
+        .map_err(|e| format!("Audio switch task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn transfer_playback(
     device_id: String,
     play: Option<bool>,
@@ -457,6 +473,58 @@ async fn set_gpu_enabled(enabled: bool, state: State<'_, AppState>) -> Result<bo
     Ok(enabled)
 }
 
+/// If launched with `--wait-pid <pid>` by `restart_app`, wait for the previous `eurydice.exe`
+/// instance to exit cleanly before initializing WebView2 so the new process spawns a fresh
+/// WebView2 tree and stays grouped cleanly under `Eurydice` in Windows Task Manager.
+pub fn wait_for_previous_instance_exit() {
+    let mut args = std::env::args().skip(1);
+    let mut wait_pid: Option<u32> = None;
+    while let Some(arg) = args.next() {
+        if arg == "--wait-pid" {
+            if let Some(val) = args.next() {
+                wait_pid = val.parse::<u32>().ok();
+            }
+            break;
+        }
+    }
+    let Some(pid) = wait_pid else {
+        return;
+    };
+
+    #[cfg(windows)]
+    {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_process_id: u32,
+            ) -> *mut std::ffi::c_void;
+            fn WaitForSingleObject(
+                h_handle: *mut std::ffi::c_void,
+                dw_milliseconds: u32,
+            ) -> u32;
+            fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+        }
+
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+            if !handle.is_null() {
+                let _ = WaitForSingleObject(handle, 4000);
+                let _ = CloseHandle(handle);
+            }
+        }
+        // Brief pause for the previous WebView2 Manager child process to finish teardown
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+}
+
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) -> &'static str {
     if cfg!(debug_assertions) {
@@ -465,6 +533,37 @@ fn restart_app(app: tauri::AppHandle) -> &'static str {
         return "dev_mode";
     }
     std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+        if let Ok(exe) = std::env::current_exe() {
+            let pid_str = std::process::id().to_string();
+            let try_spawn = |flags: u32| {
+                std::process::Command::new(&exe)
+                    .arg("--wait-pid")
+                    .arg(&pid_str)
+                    .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                    .creation_flags(flags)
+                    .spawn()
+            };
+
+            let spawned = try_spawn(
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            )
+            .or_else(|_| try_spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP));
+
+            if spawned.is_ok() {
+                app.exit(0);
+                return "restarting";
+            }
+        }
+    }
+
     app.restart();
 }
 
@@ -698,7 +797,53 @@ fn window_start_dragging(window: tauri::WebviewWindow) {
     let _ = window.start_dragging();
 }
 
+#[tauri::command]
+fn window_start_resize_dragging(direction: String, window: tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+        let hit: usize = match direction.as_str() {
+            "w" => 10,  // HTLEFT
+            "e" => 11,  // HTRIGHT
+            "n" => 12,  // HTTOP
+            "nw" => 13, // HTTOPLEFT
+            "ne" => 14, // HTTOPRIGHT
+            "s" => 15,  // HTBOTTOM
+            "sw" => 16, // HTBOTTOMLEFT
+            "se" => 17, // HTBOTTOMRIGHT
+            _ => return,
+        };
+        #[link(name = "user32")]
+        extern "system" {
+            fn ReleaseCapture() -> i32;
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        let win_clone = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(hwnd) = win_clone.hwnd() {
+                unsafe {
+                    ReleaseCapture();
+                    let _ = PostMessageW(hwnd.0 as isize, WM_NCLBUTTONDOWN, hit, 0);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (direction, window);
+    }
+}
+
 fn restore_saved_full_bounds(window: &tauri::WebviewWindow, state: &AppState) {
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_maximizable(true);
+    let _ = window.set_shadow(true);
+    #[cfg(windows)]
+    set_windows_corner_pref(window, 0);
+    let _ = window.set_max_size(None::<tauri::LogicalSize<f64>>);
+    let _ = window.set_resizable(true);
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(820.0, 560.0)));
+
     let saved = state
         .saved_window_bounds
         .lock()
@@ -752,15 +897,10 @@ fn window_minimize_from_mini_mode(
     state.is_mini_mode.store(false, Ordering::Relaxed);
     state.pending_restore_bounds.store(true, Ordering::Relaxed);
 
-    let _ = window.set_always_on_top(false);
-    let _ = window.set_maximizable(true);
-    let _ = window.set_shadow(true);
-    #[cfg(windows)]
-    set_windows_corner_pref(&window, 0);
-    let _ = window.set_max_size(None::<tauri::LogicalSize<f64>>);
-    let _ = window.set_resizable(true);
-    let _ = window.set_min_size(Some(tauri::LogicalSize::new(820.0, 560.0)));
+    // Minimize FIRST while still at the clean 158x60 Pill surface so DWM freezes a crisp
+    // Pill preview on the taskbar instead of a clamped/squished full-window frame.
     let _ = window.minimize();
+    let _ = window.set_always_on_top(false);
     state.allow_mini_minimize.store(false, Ordering::Relaxed);
 }
 
@@ -838,6 +978,15 @@ fn window_set_mini_mode(
             let y = wa.position.y + wa.size.height as i32 - pill_h - margin;
             let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
         }
+
+        // Run the same Win32 working-set trimmer as Minimized Mode so freed full-window
+        // Chromium bitmaps & compositor tiles are reclaimed right after entering Pill Mode.
+        let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let trim_gen = state.trim_gen.clone();
+        let mini_flag = state.is_mini_mode.clone();
+        spawn_trim_loop(2, 20, move || {
+            trim_gen.load(Ordering::Relaxed) == gen && mini_flag.load(Ordering::Relaxed)
+        });
 
         true
     } else {
@@ -982,11 +1131,11 @@ pub fn run() {
                         }
                     }
                 } else if prev_focused
-                    && !state.keep_live_unfocused.load(Ordering::Relaxed)
-                    && !state.is_mini_mode.load(Ordering::Relaxed)
+                    && (!state.keep_live_unfocused.load(Ordering::Relaxed)
+                        || state.is_mini_mode.load(Ordering::Relaxed))
                 {
-                    // Unfocused (and user didn't opt into keeping unfocused UI live or mini pill mode):
-                    // trim at 5s, +25s, then periodically every 3 min while still unfocused.
+                    // Unfocused (either normal mode without keep-live, OR Pill Mode after clicking
+                    // a pill button and returning to another window): trim at 5s, +25s, then every 3 min.
                     let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
                     let trim_gen = state.trim_gen.clone();
                     let focused_flag = state.is_focused.clone();
@@ -995,8 +1144,8 @@ pub fn run() {
                     spawn_trim_loop(5, 25, move || {
                         trim_gen.load(Ordering::Relaxed) == gen
                             && !focused_flag.load(Ordering::Relaxed)
-                            && !live_flag.load(Ordering::Relaxed)
-                            && !mini_flag.load(Ordering::Relaxed)
+                            && (!live_flag.load(Ordering::Relaxed)
+                                || mini_flag.load(Ordering::Relaxed))
                     });
                 }
             }
@@ -1057,6 +1206,7 @@ pub fn run() {
             window_is_maximized,
             window_close,
             window_start_dragging,
+            window_start_resize_dragging,
             window_set_mini_mode,
             window_minimize_from_mini_mode,
             open_external_url,
@@ -1075,6 +1225,8 @@ pub fn run() {
             get_remote_playback_state,
             remote_player_command,
             get_available_devices,
+            get_audio_outputs,
+            set_default_audio_output,
             transfer_playback,
             add_to_queue,
             create_playlist,

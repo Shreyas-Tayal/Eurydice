@@ -127,6 +127,8 @@ const state = {
   queueTab: 'upnext', // 'upnext' | 'history'
   playHistory: [], // [{ uri, name, artists, artist_ids, album_name, album_id, album_art_url, album_thumb_url, duration_ms, played_at }]
   availableDevices: [],
+  audioOutputs: [],
+  devicesTab: 'connect', // 'connect' | 'output'
   isLoadingDevices: false,
   playNextAnchorUri: null,
   playNextResumeUri: null,
@@ -716,17 +718,23 @@ function isWindowBackgrounded() {
   return isWindowHidden() || (!state.liveWhenUnfocused && !state.isFocused);
 }
 
-let miniTickSkip = false;
+let progressTickIntervalMs = 0;
 
 function startProgressTicker() {
-  if (progressTickTimer !== null) return;
+  if (!state.playback.is_playing || isWindowBackgrounded()) {
+    stopProgressTicker();
+    return;
+  }
+  const desiredMs = state.isMiniMode ? 2500 : 500;
+  if (progressTickTimer !== null && progressTickIntervalMs === desiredMs) return;
+  stopProgressTicker();
+  progressTickIntervalMs = desiredMs;
   progressTickTimer = window.setInterval(() => {
-    if (isWindowBackgrounded()) return;
-    if (state.isMiniMode) {
-      miniTickSkip = !miniTickSkip;
-      if (miniTickSkip) return;
+    if (!state.playback.is_playing || isWindowBackgrounded()) {
+      stopProgressTicker();
+      return;
     }
-    if (state.playback.is_playing && !state.isSeeking && state.playback.duration_ms > 0) {
+    if (!state.isSeeking && state.playback.duration_ms > 0) {
       const now = Date.now();
       const elapsed = Math.max(0, now - state.lastPlaybackSyncAt);
       state.lastPlaybackSyncAt = now;
@@ -736,7 +744,7 @@ function startProgressTicker() {
       );
       renderProgress();
     }
-  }, 500);
+  }, desiredMs);
 }
 
 function stopProgressTicker() {
@@ -744,6 +752,7 @@ function stopProgressTicker() {
     window.clearInterval(progressTickTimer);
     progressTickTimer = null;
   }
+  progressTickIntervalMs = 0;
 }
 
 function enterBackgroundHibernate() {
@@ -760,6 +769,8 @@ function enterBackgroundHibernate() {
   els.trackList.innerHTML = '';
   state.virtualRangeKey = '';
   els.artistContent.innerHTML = '';
+  disconnectDiscogObserver();
+  if (els.discographyContent) els.discographyContent.innerHTML = '';
   els.albumContent.innerHTML = '';
   els.searchResultsArea.innerHTML = '';
   stopLyricsSyncTimer();
@@ -798,6 +809,10 @@ function enterBackgroundHibernate() {
 }
 
 function exitBackgroundHibernate() {
+  if (!state.isMiniMode) {
+    document.body.classList.remove('is-mini-mode');
+    els.miniPill?.classList.add('hidden');
+  }
   // Catch up playback position smoothly after being hidden
   if (state.playback.is_playing && !state.isSeeking && state.playback.duration_ms > 0) {
     const now = Date.now();
@@ -865,6 +880,8 @@ function exitBackgroundHibernate() {
     renderTrackList();
   } else if (state.activeView === 'artist' && state.activeArtist) {
     renderArtistPage(state.activeArtist);
+  } else if (state.activeView === 'discography' && state.activeArtist) {
+    renderDiscographyPage(state.activeArtist);
   } else if (state.activeView === 'album' && state.activeAlbum) {
     for (const t of state.activeAlbum.tracks || []) indexTrack(t);
     renderAlbumPage(state.activeAlbum);
@@ -1151,8 +1168,9 @@ const els = {
   connectIcon: document.getElementById('connect-icon'),
   connectLabel: document.getElementById('connect-label'),
   devicesPopover: document.getElementById('devices-popover'),
+  devicesPopoverTitle: document.getElementById('devices-popover-title'),
+  devicesTabs: document.getElementById('devices-tabs'),
   devicesPopoverBody: document.getElementById('devices-popover-body'),
-  btnRefreshDevices: document.getElementById('btn-refresh-devices'),
   btnCloseDevices: document.getElementById('btn-close-devices'),
   btnMute: document.getElementById('btn-mute'),
   iconVolOn: document.getElementById('icon-vol-on'),
@@ -1170,7 +1188,6 @@ const els = {
   miniIconPause: document.getElementById('mini-icon-pause'),
   miniNext: document.getElementById('mini-next'),
   miniMinimize: document.getElementById('mini-minimize'),
-  miniExpand: document.getElementById('mini-expand'),
   miniProgressTrack: document.getElementById('mini-progress-track'),
   miniProgressFill: document.getElementById('mini-progress-fill'),
 
@@ -7052,12 +7069,19 @@ function applyPlaybackState(pb) {
 
   // Fast path while in floating Mini Pill Mode — skip hidden main-window & player-bar DOM work
   if (state.isMiniMode) {
+    if (prevPlaying !== state.playback.is_playing) {
+      startProgressTicker();
+    }
     renderMiniPillPlayState();
     renderMiniPillProgress();
     if (prevUri !== state.playback.current_track_uri || pb.current_track_meta) {
       renderNowPlayingMeta();
     }
     return;
+  }
+
+  if (prevPlaying !== state.playback.is_playing) {
+    startProgressTicker();
   }
 
   els.iconPlay.classList.toggle('hidden', state.playback.is_playing);
@@ -8158,7 +8182,47 @@ function getDeviceTypeIcon(deviceType) {
   return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 }
 
+function getAudioOutputIcon(kind) {
+  if (kind === 'headphones') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>';
+  }
+  if (kind === 'monitor') {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+}
+
+let devicesPollTimer = null;
+let devicesPollTick = 0;
+
+function stopDevicesPopoverPoll() {
+  if (devicesPollTimer !== null) {
+    window.clearInterval(devicesPollTimer);
+    devicesPollTimer = null;
+  }
+  devicesPollTick = 0;
+}
+
+function startDevicesPopoverPoll() {
+  stopDevicesPopoverPoll();
+  devicesPollTimer = window.setInterval(() => {
+    if (!els.devicesPopover || els.devicesPopover.classList.contains('hidden') || isWindowBackgrounded()) {
+      stopDevicesPopoverPoll();
+      return;
+    }
+    devicesPollTick += 1;
+    if (state.devicesTab === 'output' && IS_TAURI) {
+      // Local Win32 COM query (~1ms, zero network) every 2s while Output tab is open
+      refreshDevicesList({ silent: true, outputsOnly: true });
+    } else if (!state.isDemoMode && devicesPollTick % 2 === 0) {
+      // Spotify Connect list refresh every 4s while Devices tab is open
+      refreshDevicesList({ silent: true });
+    }
+  }, 2000);
+}
+
 function closeDevicesPopover() {
+  stopDevicesPopoverPoll();
   if (!els.devicesPopover) return;
   els.devicesPopover.classList.add('hidden');
   if (els.btnConnectPill) {
@@ -8173,11 +8237,44 @@ async function openDevicesPopover() {
   closeTrackContextMenu();
   els.devicesPopover.classList.remove('hidden');
   els.btnConnectPill?.setAttribute('aria-expanded', 'true');
+  startDevicesPopoverPoll();
   await refreshDevicesList();
 }
 
-async function refreshDevicesList() {
+function serializeDevicesSnapshot(devices) {
+  return (devices || [])
+    .map((d) => `${d.id}|${d.name}|${d.device_type}|${d.is_active ? 1 : 0}|${d.is_restricted ? 1 : 0}`)
+    .join(';');
+}
+
+function serializeOutputsSnapshot(outputs) {
+  return (outputs || [])
+    .map((o) => `${o.id}|${o.name}|${o.kind}|${o.is_default ? 1 : 0}`)
+    .join(';');
+}
+
+async function refreshDevicesList({ silent = false, outputsOnly = false } = {}) {
   if (!els.devicesPopoverBody) return;
+  const fetchOutputs = () =>
+    IS_TAURI
+      ? invoke('get_audio_outputs')
+          .then((list) => (Array.isArray(list) ? list : []))
+          .catch(() => [])
+      : Promise.resolve([]);
+
+  if (outputsOnly) {
+    const prevKey = serializeOutputsSnapshot(state.audioOutputs);
+    const outputs = await fetchOutputs();
+    state.audioOutputs = outputs;
+    if (
+      !silent ||
+      serializeOutputsSnapshot(outputs) !== prevKey
+    ) {
+      renderDevicesPopover();
+    }
+    return;
+  }
+
   if (state.isDemoMode) {
     state.availableDevices = [
       {
@@ -8188,16 +8285,28 @@ async function refreshDevicesList() {
         is_restricted: false,
       },
     ];
+    const prevOutKey = serializeOutputsSnapshot(state.audioOutputs);
+    state.audioOutputs = await fetchOutputs();
     state.isLoadingDevices = false;
-    renderDevicesPopover();
+    if (!silent || serializeOutputsSnapshot(state.audioOutputs) !== prevOutKey) {
+      renderDevicesPopover();
+    }
     return;
   }
-  state.isLoadingDevices = true;
-  els.btnRefreshDevices?.classList.add('syncing');
-  renderDevicesPopover();
+
+  const prevDevKey = serializeDevicesSnapshot(state.availableDevices);
+  const prevOutKey = serializeOutputsSnapshot(state.audioOutputs);
+  if (!silent) {
+    state.isLoadingDevices = true;
+    renderDevicesPopover();
+  }
   try {
-    const devices = await invoke('get_available_devices');
+    const [devices, outputs] = await Promise.all([
+      invoke('get_available_devices'),
+      fetchOutputs(),
+    ]);
     state.availableDevices = Array.isArray(devices) ? devices : [];
+    state.audioOutputs = outputs;
     // Keep the player pill in sync with Spotify's live active device
     const recentlySwitchedHere = Date.now() - lastDeviceSwitchAt < 4000;
     if (!recentlySwitchedHere) {
@@ -8228,19 +8337,104 @@ async function refreshDevicesList() {
       }
     }
   } catch (err) {
-    state.availableDevices = [];
-    showToast(`Could not load devices: ${err}`, 'error');
+    if (!silent) {
+      state.availableDevices = [];
+      state.audioOutputs = await fetchOutputs();
+      showToast(`Could not load devices: ${err}`, 'error');
+    }
   } finally {
     state.isLoadingDevices = false;
-    els.btnRefreshDevices?.classList.remove('syncing');
-    renderDevicesPopover();
+    const changed =
+      serializeDevicesSnapshot(state.availableDevices) !== prevDevKey ||
+      serializeOutputsSnapshot(state.audioOutputs) !== prevOutKey;
+    if (!silent || changed) {
+      renderDevicesPopover();
+    }
   }
 }
 
 function renderDevicesPopover() {
   if (!els.devicesPopoverBody) return;
+  const showOutputTab = Boolean(IS_TAURI);
+  if (els.devicesTabs) els.devicesTabs.classList.toggle('hidden', !showOutputTab);
+  if (els.devicesPopoverTitle) els.devicesPopoverTitle.classList.toggle('hidden', showOutputTab);
+  if (!showOutputTab && state.devicesTab !== 'connect') {
+    state.devicesTab = 'connect';
+  }
+  document.querySelectorAll('#devices-popover [data-devices-tab]').forEach((btn) => {
+    const active = btn.dataset.devicesTab === state.devicesTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+
   els.devicesPopoverBody.innerHTML = '';
   const frag = document.createDocumentFragment();
+
+  if (state.devicesTab === 'output' && showOutputTab) {
+    if (state.isLoadingDevices && state.audioOutputs.length === 0) {
+      const loading = document.createElement('p');
+      loading.className = 'devices-empty';
+      loading.textContent = 'Scanning PC audio outputs...';
+      frag.appendChild(loading);
+      els.devicesPopoverBody.appendChild(frag);
+      return;
+    }
+
+    if (!Array.isArray(state.audioOutputs) || state.audioOutputs.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'devices-empty';
+      empty.textContent = 'No active Windows audio output devices found.';
+      frag.appendChild(empty);
+      els.devicesPopoverBody.appendChild(frag);
+      return;
+    }
+
+    for (const out of state.audioOutputs) {
+      const isDefault = Boolean(out.is_default);
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `device-row${isDefault ? ' is-active' : ''}`;
+
+      const icon = document.createElement('span');
+      icon.className = 'device-row-icon';
+      icon.innerHTML = getAudioOutputIcon(out.kind);
+
+      const meta = document.createElement('div');
+      meta.className = 'device-row-meta';
+      const name = document.createElement('div');
+      name.className = 'device-row-name';
+      name.textContent = out.name;
+      const sub = document.createElement('div');
+      sub.className = 'device-row-sub';
+      sub.textContent =
+        out.kind === 'headphones'
+          ? 'Headphones'
+          : out.kind === 'monitor'
+            ? 'Display Audio'
+            : 'Speakers';
+      meta.append(name, sub);
+
+      row.append(icon, meta);
+      if (isDefault) {
+        const badge = document.createElement('span');
+        badge.className = 'device-active-badge';
+        badge.textContent = 'Active';
+        row.appendChild(badge);
+      }
+
+      row.addEventListener('click', () => {
+        if (isDefault) {
+          closeDevicesPopover();
+          return;
+        }
+        switchAudioOutput(out, row);
+      });
+      frag.appendChild(row);
+    }
+
+    els.devicesPopoverBody.appendChild(frag);
+    return;
+  }
 
   if (!state.isDemoMode && !sdkPlayer.connected) {
     const reconnectBtn = document.createElement('button');
@@ -8364,6 +8558,28 @@ function renderDevicesPopover() {
   }
 
   els.devicesPopoverBody.appendChild(frag);
+}
+
+let isSwitchingAudioOutput = false;
+
+async function switchAudioOutput(out, rowEl = null) {
+  if (!out?.id || isSwitchingAudioOutput) return;
+  isSwitchingAudioOutput = true;
+  if (rowEl) rowEl.disabled = true;
+  try {
+    await invoke('set_default_audio_output', { deviceId: out.id });
+    state.audioOutputs = state.audioOutputs.map((d) => ({
+      ...d,
+      is_default: d.id === out.id,
+    }));
+    showToast(`Switched output to ${out.name}`);
+    closeDevicesPopover();
+  } catch (err) {
+    showToast(`Could not switch audio output: ${err}`, 'error');
+  } finally {
+    isSwitchingAudioOutput = false;
+    if (rowEl) rowEl.disabled = false;
+  }
 }
 
 let isSwitchingDevice = false;
@@ -9505,11 +9721,12 @@ function renderMiniPillPlayState() {
 }
 
 function renderMiniPillProgress() {
-  if (!els.miniProgressFill) return;
+  if (!state.isMiniMode || !els.miniProgressFill) return;
   const dur = state.playback.duration_ms || 0;
   const pos = Math.min(state.playback.position_ms || 0, dur);
   const ratio = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
-  const quantized = Math.round(ratio * 400) / 400;
+  // Quantize to ~120 steps (~1px on the 158px pill) so sub-pixel changes never trigger DWM repaints
+  const quantized = Math.round(ratio * 120) / 120;
   if (quantized === lastMiniProgressPct) return;
   lastMiniProgressPct = quantized;
   els.miniProgressFill.style.transform = `scaleX(${quantized})`;
@@ -9578,21 +9795,46 @@ async function setMiniMode(enabled) {
   els.miniPill?.classList.toggle('hidden', !next);
 
   if (next) {
-    // Release hidden full-window views so the floating pill runs ultra-lean
+    // Apply the same aggressive DOM, bitmap & cache cleanup as Minimized Hibernate
+    // so Floating Pill Mode runs ultra-lean (Rust also runs Win32 working-set trimming).
+    resetFastScrollMorph();
     clearTrackRowPool();
     disconnectCardArtObserver();
+    disconnectDiscogObserver();
     if (els.homeContent) els.homeContent.innerHTML = '';
     if (els.moodsContent) els.moodsContent.innerHTML = '';
     if (els.trackList) els.trackList.innerHTML = '';
+    state.virtualRangeKey = '';
     if (els.artistContent) els.artistContent.innerHTML = '';
+    if (els.discographyContent) els.discographyContent.innerHTML = '';
     if (els.albumContent) els.albumContent.innerHTML = '';
     if (els.searchResultsArea) els.searchResultsArea.innerHTML = '';
+    if (els.playlistList) els.playlistList.innerHTML = '';
+    if (els.heroCover) els.heroCover.innerHTML = '';
+    if (els.nowArt) els.nowArt.innerHTML = '';
+    lastNowArtUrl = null;
     stopLyricsSyncTimer();
+    lyricsController?.clear();
+    lyricsLoadedUri = null;
+    clearPageAmbient(els.lyricsView);
+    clearPageAmbient(els.playlistView, els.playlistHero);
+    clearPageAmbient(els.albumView);
+    clearPageAmbient(els.artistView);
+    if (els.discographyView) clearPageAmbient(els.discographyView);
+    setShellVoidAmbient();
+    ambientBannerSeq++;
+
+    const activeUri = state.playback.current_track_uri;
+    const activeTrack = activeUri ? state.trackIndexByUri.get(activeUri) : null;
+    state.trackIndexByUri.clear();
+    if (activeUri && activeTrack) state.trackIndexByUri.set(activeUri, activeTrack);
+    state.serverLikedTracks = [];
 
     renderMiniPillMeta();
     renderMiniPillPlayState();
     lastMiniProgressPct = -1;
     renderMiniPillProgress();
+    startProgressTicker();
     clearActiveIdleTrim();
     await invoke('window_set_mini_mode', { enabled: true }).catch(() => {});
   } else {
@@ -9619,12 +9861,18 @@ async function minimizeFromMiniMode() {
   closeAllDrawers();
   state.isMiniMode = false;
   state.isHibernated = true;
-  document.body.classList.remove('is-mini-mode');
-  els.miniPill?.classList.add('hidden');
   stopProgressTicker();
   stopRemotePlaybackPoll();
   stopLyricsSyncTimer();
+  // Keep `is-mini-mode` active until Windows minimizes so DWM captures the clean Pill
+  // preview instead of a squished 158x60 frame of the full-window top bar.
   await invoke('window_minimize_from_mini_mode').catch(() => {});
+  window.setTimeout(() => {
+    if (!state.isMiniMode && state.isHibernated) {
+      document.body.classList.remove('is-mini-mode');
+      els.miniPill?.classList.add('hidden');
+    }
+  }, 250);
 }
 
 const NOW_ART_EMPTY_HTML = `<span class="now-art-empty" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7"/><line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="1.8"/><line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="1.8"/><line x1="15.3" y1="8.6" x2="15.3" y2="15.6" stroke-width="1.8"/></svg></span>`;
@@ -10321,6 +10569,17 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll('#devices-popover [data-devices-tab]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const tab = btn.dataset.devicesTab === 'output' ? 'output' : 'connect';
+      if (state.devicesTab === tab) return;
+      state.devicesTab = tab;
+      renderDevicesPopover();
+      refreshDevicesList({ silent: true, outputsOnly: tab === 'output' });
+    });
+  });
+
   // Synced Live Lyrics toggle & close
   els.btnLyrics?.addEventListener('click', () => {
     toggleLyricsView();
@@ -10402,11 +10661,9 @@ function bindEvents() {
   els.btnMiniMode?.addEventListener('click', () => {
     toggleMiniMode().catch(() => {});
   });
-  els.miniMinimize?.addEventListener('click', () => {
+  els.miniMinimize?.addEventListener('click', (e) => {
+    e.stopPropagation();
     minimizeFromMiniMode().catch(() => {});
-  });
-  els.miniExpand?.addEventListener('click', () => {
-    setMiniMode(false).catch(() => {});
   });
   els.miniPrev?.addEventListener('click', () => {
     els.btnPrev?.click();
@@ -10432,14 +10689,67 @@ function bindEvents() {
       // Ignore transient seek errors
     }
   });
+  els.miniPill?.querySelectorAll('.mini-resize-handle').forEach((handle) => {
+    handle.addEventListener('mousedown', (e) => {
+      if (!IS_TAURI || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = handle.dataset.miniResize;
+      if (dir) {
+        invoke('window_start_resize_dragging', { direction: dir }).catch(() => {});
+      }
+    });
+  });
+
+  // Mini pill background: drag (>=5px) moves the pill; clean click outside the button
+  // wiggle zones expands back to the full window.
+  let miniPointerStart = null;
+  let miniDragging = false;
+  const isNearMiniInteractive = (x, y) => {
+    const guards = [
+      { el: els.miniPrev, pad: 3 },
+      { el: els.miniPlayPause, pad: 3 },
+      { el: els.miniNext, pad: 3 },
+      { el: els.miniMinimize, pad: 3 },
+      { el: els.miniProgressTrack, pad: 2 },
+    ];
+    for (const { el, pad } of guards) {
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
+        return true;
+      }
+    }
+    return false;
+  };
   els.miniPill?.addEventListener('mousedown', (e) => {
     if (!IS_TAURI || e.button !== 0) return;
-    if (e.target.closest('button, .mini-pill-progress')) return;
+    if (e.target.closest('button, .mini-pill-progress, .mini-resize-handle')) return;
     e.preventDefault();
-    invoke('window_start_dragging').catch(() => {});
+    miniPointerStart = {
+      x: e.clientX,
+      y: e.clientY,
+      inGuardZone: isNearMiniInteractive(e.clientX, e.clientY),
+    };
+    miniDragging = false;
   });
-  els.miniPill?.addEventListener('dblclick', (e) => {
-    if (e.target.closest('button, .mini-pill-progress')) return;
+  window.addEventListener('mousemove', (e) => {
+    if (!miniPointerStart || miniDragging) return;
+    const dx = e.clientX - miniPointerStart.x;
+    const dy = e.clientY - miniPointerStart.y;
+    if (Math.hypot(dx, dy) >= 5) {
+      miniDragging = true;
+      miniPointerStart = null;
+      invoke('window_start_dragging').catch(() => {});
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!miniPointerStart) return;
+    const start = miniPointerStart;
+    miniPointerStart = null;
+    if (miniDragging || !state.isMiniMode || e.button !== 0) return;
+    if (start.inGuardZone || isNearMiniInteractive(e.clientX, e.clientY)) return;
     setMiniMode(false).catch(() => {});
   });
 
@@ -10504,10 +10814,6 @@ function bindEvents() {
     }
   });
   els.btnCloseDevices?.addEventListener('click', closeDevicesPopover);
-  els.btnRefreshDevices?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    refreshDevicesList();
-  });
 
   async function performLogout() {
     if (state.isDemoMode) {

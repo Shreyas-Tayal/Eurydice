@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // When relaunched via Settings -> Restart Now, wait until the previous Eurydice PID
+    // finishes exiting so the old WebView2 Manager tears down before we spawn a fresh tree.
+    eurydice_lib::wait_for_previous_instance_exit();
+
     // Allow Spotify Web Playback SDK remote Connect playback without user-gesture blocks,
     // and trim unused Chromium subsystems for lower RAM. GPU acceleration is user-toggleable
     // in Settings (stored in %LOCALAPPDATA%\Eurydice\settings.json, default on for smooth UI;
