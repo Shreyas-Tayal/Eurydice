@@ -17,9 +17,9 @@ fn main() {
     } else {
         let gpu_enabled = eurydice_lib::read_gpu_enabled_early();
         let args = if gpu_enabled {
-            "--autoplay-policy=no-user-gesture-required --disable-accelerated-video-decode --disable-gpu-shader-disk-cache --disable-extensions --disable-background-networking --disable-spell-checking --disable-speech-api --disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints --js-flags=--max-old-space-size=64"
+            "--autoplay-policy=no-user-gesture-required --disable-accelerated-video-decode --disable-gpu-shader-disk-cache --disable-extensions --disable-background-networking --disable-sync --no-pings --disable-spell-checking --disable-speech-api --disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints,SpareRendererForSitePerProcess --js-flags=--max-old-space-size=64"
         } else {
-            "--autoplay-policy=no-user-gesture-required --disable-gpu --disable-accelerated-video-decode --disable-extensions --disable-background-networking --disable-spell-checking --disable-speech-api --disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints --js-flags=--max-old-space-size=64"
+            "--autoplay-policy=no-user-gesture-required --disable-gpu --disable-accelerated-video-decode --disable-extensions --disable-background-networking --disable-sync --no-pings --disable-spell-checking --disable-speech-api --disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints,SpareRendererForSitePerProcess --js-flags=--max-old-space-size=64"
         };
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
     }

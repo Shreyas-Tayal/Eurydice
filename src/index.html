@@ -9,6 +9,12 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a855f7' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7'/%3E%3Cline x1='8.7' y1='8.6' x2='8.7' y2='15.6' stroke='%23ec4899'/%3E%3Cline x1='12' y1='6.8' x2='12' y2='17' stroke='%23ec4899'/%3E%3Cline x1='15.3' y1='8.6' x2='15.3' y2='15.6' stroke='%23ec4899'/%3E%3C/svg%3E"
     />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap"
+    />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -931,6 +937,29 @@
                   <input id="toggle-ambient-effects" class="settings-switch" type="checkbox" checked />
                 </label>
 
+                <div class="desktop-only-port settings-timer-wrap">
+                  <label class="settings-toggle-row">
+                    <div class="settings-toggle-copy">
+                      <span class="settings-toggle-title">Study timer in Mini Pill</span>
+                      <span class="settings-toggle-sub">Turn the floating pop-out into a study timer over album art. Resize larger for reset &amp; song controls.</span>
+                    </div>
+                    <input id="toggle-mini-study-timer" class="settings-switch" type="checkbox" />
+                  </label>
+                  <div id="mini-timer-config" class="settings-timer-config hidden">
+                    <div class="study-preset-pills" role="group" aria-label="Study timer presets">
+                      <button type="button" class="study-preset-pill" data-study-preset="stopwatch">Stopwatch</button>
+                      <button type="button" class="study-preset-pill" data-study-preset="25">25m</button>
+                      <button type="button" class="study-preset-pill" data-study-preset="45">45m</button>
+                      <button type="button" class="study-preset-pill" data-study-preset="50">50m</button>
+                      <button type="button" class="study-preset-pill" data-study-preset="60">60m</button>
+                    </div>
+                    <label class="study-custom-mins" for="input-study-mins">
+                      <input id="input-study-mins" type="number" min="1" max="360" value="25" aria-label="Custom timer minutes" />
+                      <span>min</span>
+                    </label>
+                  </div>
+                </div>
+
                 <label class="settings-toggle-row">
                   <div class="settings-toggle-copy">
                     <span class="settings-toggle-title">Keep UI live when unfocused</span>
@@ -1311,26 +1340,51 @@
             <div id="mini-artist" class="mini-pill-artist">Select a track in Eurydice</div>
           </div>
         </div>
+        <div id="mini-timer-block" class="mini-pill-timer" aria-label="Study timer">
+          <span id="mini-timer-display" class="mini-timer-display">25:00</span>
+          <div class="mini-timer-actions">
+            <button id="mini-timer-toggle" class="icon-btn mini-pill-btn mini-timer-btn" type="button" title="Start / Pause timer" aria-label="Start or pause study timer">
+              <svg id="mini-timer-icon-play" viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+                <polygon points="7,5 20,12 7,19" />
+              </svg>
+              <svg id="mini-timer-icon-pause" class="hidden" viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+                <rect x="6" y="5" width="4" height="14" rx="1" />
+                <rect x="14" y="5" width="4" height="14" rx="1" />
+              </svg>
+            </button>
+            <button id="mini-timer-reset" class="icon-btn mini-pill-btn mini-timer-btn mini-timer-reset" type="button" title="Reset timer" aria-label="Reset study timer">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <polyline points="3 3 3 8 8 8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div id="mini-timer-song" class="mini-timer-song"></div>
         <div class="mini-pill-controls">
-          <button id="mini-prev" class="icon-btn mini-pill-btn mini-pill-skip" type="button" title="Previous track" aria-label="Previous track">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
-              <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
-            </svg>
-          </button>
-          <button id="mini-play-pause" class="play-circle-btn mini-pill-play" type="button" title="Play / Pause" aria-label="Play or pause">
-            <svg id="mini-icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
-              <polygon points="7,5 20,12 7,19" />
-            </svg>
-            <svg id="mini-icon-pause" class="hidden" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
-              <rect x="6" y="5" width="4" height="14" rx="1" />
-              <rect x="14" y="5" width="4" height="14" rx="1" />
-            </svg>
-          </button>
-          <button id="mini-next" class="icon-btn mini-pill-btn mini-pill-skip" type="button" title="Next track" aria-label="Next track">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
-              <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
-            </svg>
-          </button>
+          <span id="mini-timer-artist" class="mini-timer-side-meta mini-timer-artist"></span>
+          <div class="mini-pill-transport">
+            <button id="mini-prev" class="icon-btn mini-pill-btn mini-pill-skip" type="button" title="Previous track" aria-label="Previous track">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+              </svg>
+            </button>
+            <button id="mini-play-pause" class="play-circle-btn mini-pill-play" type="button" title="Play / Pause" aria-label="Play or pause">
+              <svg id="mini-icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <polygon points="7,5 20,12 7,19" />
+              </svg>
+              <svg id="mini-icon-pause" class="hidden" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <rect x="6" y="5" width="4" height="14" rx="1" />
+                <rect x="14" y="5" width="4" height="14" rx="1" />
+              </svg>
+            </button>
+            <button id="mini-next" class="icon-btn mini-pill-btn mini-pill-skip" type="button" title="Next track" aria-label="Next track">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+              </svg>
+            </button>
+          </div>
+          <span class="mini-timer-side-meta mini-timer-side-spacer" aria-hidden="true"></span>
         </div>
         <div id="mini-progress-track" class="mini-pill-progress" title="Click to seek">
           <div id="mini-progress-fill" class="mini-pill-progress-fill"></div>

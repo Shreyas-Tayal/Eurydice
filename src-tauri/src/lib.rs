@@ -724,48 +724,50 @@ fn window_close(window: tauri::WebviewWindow) {
 }
 
 #[cfg(windows)]
-fn is_cursor_inside_window(window: &tauri::WebviewWindow) -> bool {
+fn is_cursor_on_taskbar() -> bool {
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct Point {
         x: i32,
         y: i32,
     }
-    #[repr(C)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
     #[link(name = "user32")]
     extern "system" {
         fn GetCursorPos(lp_point: *mut Point) -> i32;
-        fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+        fn WindowFromPoint(point: Point) -> isize;
+        fn GetAncestor(hwnd: isize, ga_flags: u32) -> isize;
+        fn GetClassNameW(hwnd: isize, lp_class_name: *mut u16, n_max_count: i32) -> i32;
     }
-    if let Ok(hwnd) = window.hwnd() {
-        let mut pt = Point { x: 0, y: 0 };
-        let mut rect = Rect {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        unsafe {
-            if GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd.0 as isize, &mut rect) != 0 {
-                let pad = 12;
-                return pt.x >= rect.left - pad
-                    && pt.x <= rect.right + pad
-                    && pt.y >= rect.top - pad
-                    && pt.y <= rect.bottom + pad;
-            }
+    const GA_ROOT: u32 = 2;
+    let mut pt = Point { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return false;
         }
+        let mut hwnd = WindowFromPoint(pt);
+        if hwnd == 0 {
+            return false;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        if root != 0 {
+            hwnd = root;
+        }
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return false;
+        }
+        let class_name = String::from_utf16_lossy(&buf[..len as usize]);
+        matches!(
+            class_name.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "TaskListThumbnailWnd"
+        )
     }
-    true
 }
 
 #[cfg(not(windows))]
-fn is_cursor_inside_window(_window: &tauri::WebviewWindow) -> bool {
-    true
+fn is_cursor_on_taskbar() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -944,7 +946,7 @@ fn window_set_mini_mode(
         #[cfg(windows)]
         set_windows_corner_pref(&window, 1); // DWMWCP_DONOTROUND — let CSS render true anti-aliased pill corners
         let _ = window.set_min_size(Some(tauri::LogicalSize::new(78.0, 54.0)));
-        let _ = window.set_max_size(Some(tauri::LogicalSize::new(264.0, 80.0)));
+        let _ = window.set_max_size(Some(tauri::LogicalSize::new(320.0, 152.0)));
         let _ = window.set_resizable(true);
 
         let restored_mini_size = state
@@ -979,12 +981,14 @@ fn window_set_mini_mode(
             let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
         }
 
-        // Run the same Win32 working-set trimmer as Minimized Mode so freed full-window
-        // Chromium bitmaps & compositor tiles are reclaimed right after entering Pill Mode.
+        // Tell WebView2 to actively shrink V8/Blink/Skia caches while in Pill Mode,
+        // and run the Win32 working-set trimmer (with 45s periodic maintenance so active
+        // Study Timer ticks don't accumulate warm pages).
+        set_webview_low_memory_mode(&window, true);
         let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let trim_gen = state.trim_gen.clone();
         let mini_flag = state.is_mini_mode.clone();
-        spawn_trim_loop(2, 20, move || {
+        spawn_trim_loop(2, 12, 45, move || {
             trim_gen.load(Ordering::Relaxed) == gen && mini_flag.load(Ordering::Relaxed)
         });
 
@@ -1003,6 +1007,7 @@ fn window_set_mini_mode(
 
         state.is_mini_mode.store(false, Ordering::Relaxed);
         state.pending_restore_bounds.store(false, Ordering::Relaxed);
+        set_webview_low_memory_mode(&window, false);
         let _ = window.set_always_on_top(false);
         let _ = window.set_maximizable(true);
         let _ = window.set_shadow(true);
@@ -1109,11 +1114,17 @@ pub fn run() {
                 }
 
                 if *focused {
-                    // Cancel any active background trim loop immediately on focus
-                    state.trim_gen.fetch_add(1, Ordering::Relaxed);
+                    // Cancel background trim loop when focusing the full window (keep Pill Mode trimming active!)
+                    if !state.is_mini_mode.load(Ordering::Relaxed) {
+                        state.trim_gen.fetch_add(1, Ordering::Relaxed);
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            set_webview_low_memory_mode(&wv, false);
+                        }
+                    }
 
-                    // Clicking the Windows taskbar icon (or Alt+Tabbing) while in Pill Mode activates
-                    // the window with the cursor outside the pill — expand smoothly back to full mode!
+                    // Clicking the Windows taskbar icon (or its thumbnail preview) while in Pill Mode
+                    // expands smoothly back to full mode, without false-triggering when Snipping Tool
+                    // or another overlay closes and returns focus to the pill.
                     if !prev_focused && state.is_mini_mode.load(Ordering::Relaxed) {
                         let settled = state
                             .mini_entered_at
@@ -1122,26 +1133,26 @@ pub fn run() {
                             .and_then(|g| *g)
                             .map(|t| t.elapsed().as_millis() >= 450)
                             .unwrap_or(true);
-                        if settled {
-                            if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
-                                if !is_cursor_inside_window(&wv) {
-                                    let _ = window.emit("eurydice-exit-mini", true);
-                                }
-                            }
+                        if settled && is_cursor_on_taskbar() {
+                            let _ = window.emit("eurydice-exit-mini", true);
                         }
                     }
                 } else if prev_focused
                     && (!state.keep_live_unfocused.load(Ordering::Relaxed)
                         || state.is_mini_mode.load(Ordering::Relaxed))
                 {
+                    if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                        set_webview_low_memory_mode(&wv, true);
+                    }
                     // Unfocused (either normal mode without keep-live, OR Pill Mode after clicking
-                    // a pill button and returning to another window): trim at 5s, +25s, then every 3 min.
+                    // a pill button and returning to another window): trim quickly & maintain low RAM.
                     let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
                     let trim_gen = state.trim_gen.clone();
                     let focused_flag = state.is_focused.clone();
                     let live_flag = state.keep_live_unfocused.clone();
                     let mini_flag = state.is_mini_mode.clone();
-                    spawn_trim_loop(5, 25, move || {
+                    let periodic = if state.is_mini_mode.load(Ordering::Relaxed) { 45 } else { 180 };
+                    spawn_trim_loop(4, 18, periodic, move || {
                         trim_gen.load(Ordering::Relaxed) == gen
                             && !focused_flag.load(Ordering::Relaxed)
                             && (!live_flag.load(Ordering::Relaxed)
@@ -1158,17 +1169,23 @@ pub fn run() {
                     if minimized {
                         state.is_focused.store(false, Ordering::Relaxed);
                         let _ = window.emit("eurydice-focused", false);
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            set_webview_low_memory_mode(&wv, true);
+                        }
                         let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
                         let trim_gen = state.trim_gen.clone();
                         let min_flag = state.is_minimized.clone();
-                        spawn_trim_loop(3, 22, move || {
+                        spawn_trim_loop(3, 22, 180, move || {
                             trim_gen.load(Ordering::Relaxed) == gen
                                 && min_flag.load(Ordering::Relaxed)
                         });
                     } else {
                         state.trim_gen.fetch_add(1, Ordering::Relaxed);
-                        if state.pending_restore_bounds.swap(false, Ordering::Relaxed) {
-                            if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            if !state.is_mini_mode.load(Ordering::Relaxed) {
+                                set_webview_low_memory_mode(&wv, false);
+                            }
+                            if state.pending_restore_bounds.swap(false, Ordering::Relaxed) {
                                 let wv_clone = wv.clone();
                                 let _ = wv.run_on_main_thread(move || {
                                     let st = wv_clone.state::<AppState>();
@@ -1177,6 +1194,21 @@ pub fn run() {
                             }
                         }
                     }
+                } else if matches!(event, tauri::WindowEvent::Resized(_))
+                    && !minimized
+                    && state.is_mini_mode.load(Ordering::Relaxed)
+                {
+                    // Reclaim transient Chromium GPU swap-chain & glyph atlas buffers 2s after resizing the Pill
+                    if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                        set_webview_low_memory_mode(&wv, true);
+                    }
+                    let gen = state.trim_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                    let trim_gen = state.trim_gen.clone();
+                    let mini_flag = state.is_mini_mode.clone();
+                    spawn_trim_loop(2, 12, 45, move || {
+                        trim_gen.load(Ordering::Relaxed) == gen
+                            && mini_flag.load(Ordering::Relaxed)
+                    });
                 }
             }
             _ => {}
@@ -1241,8 +1273,40 @@ pub fn run() {
         .expect("error while running Eurydice");
 }
 
-fn spawn_trim_loop<F>(first_delay_secs: u64, second_delay_secs: u64, still_eligible: F)
-where
+fn set_webview_low_memory_mode(window: &tauri::WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows_core::Interface;
+
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = window.with_webview(move |wv| unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = wv19.SetMemoryUsageTargetLevel(level);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, low);
+    }
+}
+
+fn spawn_trim_loop<F>(
+    first_delay_secs: u64,
+    second_delay_secs: u64,
+    periodic_secs: u64,
+    still_eligible: F,
+) where
     F: Fn() -> bool + Send + 'static,
 {
     tauri::async_runtime::spawn(async move {
@@ -1259,7 +1323,7 @@ where
         mem_trim::trim_background_memory();
 
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(periodic_secs)).await;
             if !still_eligible() {
                 break;
             }

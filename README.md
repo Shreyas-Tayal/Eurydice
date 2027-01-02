@@ -51,7 +51,7 @@ Because Spotify's 2026 Developer Policy limits personal apps in Development Mode
 ## Key Features
 
 - **Native 256 kbps AAC Streaming + 1-Click Connect & PC Audio Output Switcher:** Uses Windows Edge WebView2's built-in Widevine L3 DRM via the official Spotify Web Playback SDK — counts toward Spotify Wrapped, Recently Played, and stats.fm. Click the device pill in the player bar to switch between Spotify Connect devices (`Devices` tab: PC, phone, speakers) **or** switch your Windows audio output (`Audio Output` tab: Headphones ↔ Speakers via zero-dependency Windows Core Audio COM, auto-refreshing live while open), plus perceptual `^1.8` volume scaling with mouse-wheel fine-tuning and **Repeat Song (`1×` once / `∞` forever)**.
-- **Floating Always-On-Top Mini-Player Pill (`P`):** Collapses Eurydice into a compact, translucent, resizable (`78×54` to `264×80`) always-on-top desktop capsule with edge-to-edge album artwork, centered track title, Prev / Play-Pause / Next controls, a seekable hairline progress bar, effortless curved-corner diagonal resizing, click-background-to-expand, visible top-right `×` minimize-to-taskbar, full Win32 working-set trimming, Windows 11 Snap Layout suppression, and **0.00% idle CPU**.
+- **Floating Always-On-Top Mini-Player Pill & Study Timer (`P`):** Collapses Eurydice into a compact, neutral, resizable (`78×54` to `320×152`) always-on-top desktop capsule with edge-to-edge album artwork, centered track title, Prev / Play-Pause / Next controls, a seekable hairline progress bar, effortless curved-corner diagonal resizing, click-background-to-expand, visible top-right `×` minimize-to-taskbar, taskbar-only focus expand (never triggered by Snipping Tool screenshots), WebView2 `SetMemoryUsageTargetLevel(LOW)` + Win32 working-set trimming, Windows 11 Snap Layout suppression, and **0.00% idle CPU**. Toggle **Study timer in Mini Pill** in Settings to turn the pill into a wall-clock study timer (`Stopwatch`, `25m`, `45m`, `50m`, `60m`, or custom `1–360m` with a gentle completion chime) over your album art that progressively reveals reset, bold Fredoka bubble-text clock, song title, artist, and music controls as you resize.
 - **Aggressive Background Hibernate + GPU Acceleration (Default ON):** Zero-dependency Win32 FFI (`CreateToolhelp32Snapshot` + `SetProcessWorkingSetSize`) paired with native Tauri focus/minimize events unmounts off-screen UI DOM bitmaps and trims physical RAM down to **23.1 MB** whenever minimized — without interrupting audio. Hardware acceleration defaults to **ON** for silky compositing (~200 MB active) with a Settings toggle to switch to ultra-low **51.9 MB** software mode.
 - **Dark, Light & Minimal Matte Modes + Unified Hologram Lighting & Movable Drawers:**
   - **7 Accent Themes** (*Nocturnal Violet*, *Airy Teal*, *Hi-Fi Amber*, *Sky Blue*, *Coral Sunset*, *Monochrome Silver*, *Classic Emerald*) in **Dark Mode**, frosted matte **Light Mode**, and distraction-free **Minimal Mode** (toggle off *Ambient lighting & projections* in Settings for crisp theme-matched matte editorial palettes).
@@ -96,6 +96,6 @@ npm run build
 Tag a version and push — `.github/workflows/release.yml` automatically runs `cargo test`, builds both the NSIS installer and portable `.exe`, and publishes them to GitHub Releases:
 
 ```powershell
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.2.3
+git push origin v0.2.3
 ```

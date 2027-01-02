@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "eurydice"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
@@ -880,6 +880,8 @@ dependencies = [
  "tauri-build",
  "tokio",
  "url",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

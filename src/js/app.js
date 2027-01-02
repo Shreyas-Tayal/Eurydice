@@ -143,6 +143,9 @@ const state = {
   theme: localStorage.getItem('eurydice_theme') || localStorage.getItem('featherplay_theme') || 'violet',
   mode: localStorage.getItem('eurydice_mode') === 'light' ? 'light' : 'dark',
   ambientEffects: localStorage.getItem('eurydice_visual_style') !== 'minimal',
+  miniStudyTimer: localStorage.getItem('eurydice_mini_study_timer') === 'true',
+  studyTimerMode: localStorage.getItem('eurydice_study_timer_mode') === 'stopwatch' ? 'stopwatch' : 'countdown',
+  studyTimerMins: Math.max(1, Math.min(360, Number(localStorage.getItem('eurydice_study_timer_mins')) || 25)),
   stageShowArt: localStorage.getItem('eurydice_stage_art') !== 'false',
   playbackShuffle: (localStorage.getItem('eurydice_playback_shuffle') ?? localStorage.getItem('featherplay_playback_shuffle')) === 'true',
   repeatMode: ['once', 'track'].includes(localStorage.getItem('eurydice_repeat_mode'))
@@ -799,13 +802,15 @@ function enterBackgroundHibernate() {
   closeDevicesPopover();
   closeTrackContextMenu();
 
-  // Keep only the currently playing track in the metadata index
+  // Keep only the currently playing track in the metadata index & flush banner/discog caches
   const activeUri = state.playback.current_track_uri;
   const activeMeta = activeUri ? state.trackIndexByUri.get(activeUri) : null;
   state.trackIndexByUri.clear();
   if (activeUri && activeMeta) {
     state.trackIndexByUri.set(activeUri, activeMeta);
   }
+  preblurCache.clear();
+  discogAlbumCache.clear();
 }
 
 function exitBackgroundHibernate() {
@@ -843,6 +848,9 @@ function exitBackgroundHibernate() {
     setRangeFill(els.volumeSlider, state.playback.volume_percent, 100);
     updateMuteButtonUi();
   }
+  const wasHibernated = state.isHibernated;
+  state.isHibernated = false;
+
   renderConnectPill();
   renderRepeatButton();
   renderSleepTimerUi();
@@ -850,7 +858,7 @@ function exitBackgroundHibernate() {
   renderNowPlayingMeta();
   renderHeroPlayButton();
 
-  if (!state.isHibernated) {
+  if (!wasHibernated) {
     if (state.activeView === 'playlist' && state.displayTracks.length > 0) {
       renderTrackList();
     } else if (state.activeView === 'album' && state.activeAlbum) {
@@ -863,8 +871,6 @@ function exitBackgroundHibernate() {
     }
     return;
   }
-
-  state.isHibernated = false;
 
   // Restore sidebar & active view cleanly on focus
   renderSidebarPlaylists();
@@ -1188,6 +1194,13 @@ const els = {
   miniIconPause: document.getElementById('mini-icon-pause'),
   miniNext: document.getElementById('mini-next'),
   miniMinimize: document.getElementById('mini-minimize'),
+  miniTimerDisplay: document.getElementById('mini-timer-display'),
+  miniTimerToggle: document.getElementById('mini-timer-toggle'),
+  miniTimerIconPlay: document.getElementById('mini-timer-icon-play'),
+  miniTimerIconPause: document.getElementById('mini-timer-icon-pause'),
+  miniTimerReset: document.getElementById('mini-timer-reset'),
+  miniTimerSong: document.getElementById('mini-timer-song'),
+  miniTimerArtist: document.getElementById('mini-timer-artist'),
   miniProgressTrack: document.getElementById('mini-progress-track'),
   miniProgressFill: document.getElementById('mini-progress-fill'),
 
@@ -1391,6 +1404,7 @@ async function init() {
   applyTheme(state.theme);
   applyColorMode(state.mode);
   applyVisualStyle(state.ambientEffects);
+  applyMiniStudyTimerMode(state.miniStudyTimer);
   applyStageLayout();
   if (IS_TAURI) {
     setupFramelessWindowControls();
@@ -9732,6 +9746,190 @@ function renderMiniPillProgress() {
   els.miniProgressFill.style.transform = `scaleX(${quantized})`;
 }
 
+// Study Timer controller for Floating Mini-Pill Mode (wall-clock accurate, 0% CPU when paused)
+const studyTimer = {
+  running: false,
+  startedAt: 0,
+  elapsedMs: 0,
+  done: false,
+  tickId: null,
+  doneTimeoutId: null,
+};
+
+function getStudyTimerElapsedMs() {
+  return studyTimer.elapsedMs + (studyTimer.running ? Math.max(0, Date.now() - studyTimer.startedAt) : 0);
+}
+
+function getStudyTimerTargetMs() {
+  return Math.max(1, state.studyTimerMins || 25) * 60 * 1000;
+}
+
+function formatStudyClock(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function playStudyCompletionChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 1046.5, start: 0.0, dur: 0.32 }, // C6
+      { freq: 1318.5, start: 0.16, dur: 0.45 }, // E6
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      gain.gain.setValueAtTime(0.0001, now + n.start);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + n.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+    window.setTimeout(() => ctx.close().catch(() => {}), 900);
+  } catch {
+    // Ignore audio context errors
+  }
+}
+
+function stopStudyTimerIntervals() {
+  if (studyTimer.tickId !== null) {
+    window.clearInterval(studyTimer.tickId);
+    studyTimer.tickId = null;
+  }
+  if (studyTimer.doneTimeoutId !== null) {
+    window.clearTimeout(studyTimer.doneTimeoutId);
+    studyTimer.doneTimeoutId = null;
+  }
+}
+
+function completeStudyCountdown() {
+  studyTimer.running = false;
+  studyTimer.elapsedMs = getStudyTimerTargetMs();
+  studyTimer.done = true;
+  stopStudyTimerIntervals();
+  renderStudyTimerUi();
+  playStudyCompletionChime();
+  if (!state.isMiniMode) {
+    showToast('Study timer finished!');
+  }
+}
+
+function syncStudyTimerSchedules() {
+  stopStudyTimerIntervals();
+  if (!studyTimer.running) return;
+
+  if (state.studyTimerMode === 'countdown') {
+    const remainingMs = getStudyTimerTargetMs() - getStudyTimerElapsedMs();
+    if (remainingMs <= 0) {
+      completeStudyCountdown();
+      return;
+    }
+    studyTimer.doneTimeoutId = window.setTimeout(completeStudyCountdown, remainingMs + 20);
+  }
+
+  // Only tick DOM text every 1s while the Mini Pill study timer is actually visible
+  if (state.isMiniMode && state.miniStudyTimer) {
+    studyTimer.tickId = window.setInterval(() => {
+      if (!studyTimer.running || !state.isMiniMode || !state.miniStudyTimer) {
+        if (studyTimer.tickId !== null) {
+          window.clearInterval(studyTimer.tickId);
+          studyTimer.tickId = null;
+        }
+        return;
+      }
+      renderStudyTimerUi();
+    }, 1000);
+  }
+}
+
+function renderStudyTimerUi() {
+  const isCountdown = state.studyTimerMode === 'countdown';
+  const elapsed = getStudyTimerElapsedMs();
+  let displayMs = elapsed;
+  if (isCountdown) {
+    displayMs = Math.max(0, getStudyTimerTargetMs() - elapsed);
+    if (studyTimer.running && displayMs <= 0) {
+      completeStudyCountdown();
+      return;
+    }
+  }
+  if (els.miniTimerDisplay) {
+    els.miniTimerDisplay.textContent = isCountdown
+      ? formatStudyClock(displayMs)
+      : formatStudyClock(Math.floor(displayMs / 1000) * 1000);
+    els.miniTimerDisplay.classList.toggle('is-timer-done', Boolean(studyTimer.done));
+  }
+  if (els.miniTimerIconPlay) els.miniTimerIconPlay.classList.toggle('hidden', studyTimer.running);
+  if (els.miniTimerIconPause) els.miniTimerIconPause.classList.toggle('hidden', !studyTimer.running);
+  if (els.miniTimerToggle) {
+    els.miniTimerToggle.title = studyTimer.running ? 'Pause timer' : 'Start timer';
+    els.miniTimerToggle.setAttribute('aria-label', studyTimer.running ? 'Pause study timer' : 'Start study timer');
+  }
+}
+
+function toggleStudyTimer() {
+  if (studyTimer.running) {
+    studyTimer.elapsedMs = getStudyTimerElapsedMs();
+    studyTimer.running = false;
+    stopStudyTimerIntervals();
+  } else {
+    if (studyTimer.done) {
+      studyTimer.elapsedMs = 0;
+      studyTimer.done = false;
+    }
+    studyTimer.startedAt = Date.now();
+    studyTimer.running = true;
+    syncStudyTimerSchedules();
+  }
+  renderStudyTimerUi();
+}
+
+function resetStudyTimer() {
+  studyTimer.running = false;
+  studyTimer.elapsedMs = 0;
+  studyTimer.startedAt = 0;
+  studyTimer.done = false;
+  stopStudyTimerIntervals();
+  renderStudyTimerUi();
+}
+
+function applyMiniStudyTimerMode(enabled) {
+  state.miniStudyTimer = Boolean(enabled);
+  localStorage.setItem('eurydice_mini_study_timer', String(state.miniStudyTimer));
+  document.body.classList.toggle('is-mini-timer-mode', state.miniStudyTimer);
+  const cfg = document.getElementById('mini-timer-config');
+  if (cfg) cfg.classList.toggle('hidden', !state.miniStudyTimer);
+  renderStudyTimerPresetUi();
+  renderStudyTimerUi();
+  syncStudyTimerSchedules();
+}
+
+function renderStudyTimerPresetUi() {
+  const isStopwatch = state.studyTimerMode === 'stopwatch';
+  document.querySelectorAll('#mini-timer-config [data-study-preset]').forEach((btn) => {
+    const val = btn.dataset.studyPreset;
+    const active = isStopwatch
+      ? val === 'stopwatch'
+      : val !== 'stopwatch' && Number(val) === state.studyTimerMins;
+    btn.classList.toggle('active', active);
+  });
+  const minsInput = document.getElementById('input-study-mins');
+  if (minsInput && document.activeElement !== minsInput) {
+    minsInput.value = String(state.studyTimerMins);
+  }
+}
+
 function renderMiniPillMeta() {
   if (!els.miniPill) return;
   const uri = state.playback.current_track_uri;
@@ -9739,6 +9937,8 @@ function renderMiniPillMeta() {
   if (!uri) {
     if (els.miniTitle) els.miniTitle.textContent = 'Nothing playing';
     if (els.miniArtist) els.miniArtist.textContent = 'Select a track in Eurydice';
+    if (els.miniTimerSong) els.miniTimerSong.textContent = '';
+    if (els.miniTimerArtist) els.miniTimerArtist.textContent = '';
     if (els.miniArt) {
       els.miniArt.style.backgroundImage = '';
       els.miniArt.classList.remove('has-cover');
@@ -9751,13 +9951,17 @@ function renderMiniPillMeta() {
   if (!track) {
     if (els.miniTitle) els.miniTitle.textContent = 'Playing via Spotify Connect';
     if (els.miniArtist) els.miniArtist.textContent = '';
+    if (els.miniTimerSong) els.miniTimerSong.textContent = 'Spotify Connect';
+    if (els.miniTimerArtist) els.miniTimerArtist.textContent = '';
     return;
   }
 
-  if (els.miniTitle) els.miniTitle.textContent = track.name || 'Unknown track';
-  if (els.miniArtist) {
-    els.miniArtist.textContent = Array.isArray(track.artists) ? track.artists.join(', ') : '';
-  }
+  const titleText = track.name || 'Unknown track';
+  const artistText = Array.isArray(track.artists) ? track.artists.join(', ') : '';
+  if (els.miniTitle) els.miniTitle.textContent = titleText;
+  if (els.miniArtist) els.miniArtist.textContent = artistText;
+  if (els.miniTimerSong) els.miniTimerSong.textContent = titleText;
+  if (els.miniTimerArtist) els.miniTimerArtist.textContent = artistText;
 
   const nextArtUrl = track.album_art_url || track.album_thumb_url || null;
   const resolvedMiniArt = nextArtUrl
@@ -9829,15 +10033,20 @@ async function setMiniMode(enabled) {
     state.trackIndexByUri.clear();
     if (activeUri && activeTrack) state.trackIndexByUri.set(activeUri, activeTrack);
     state.serverLikedTracks = [];
+    preblurCache.clear();
+    discogAlbumCache.clear();
 
     renderMiniPillMeta();
     renderMiniPillPlayState();
+    renderStudyTimerUi();
+    syncStudyTimerSchedules();
     lastMiniProgressPct = -1;
     renderMiniPillProgress();
     startProgressTicker();
     clearActiveIdleTrim();
     await invoke('window_set_mini_mode', { enabled: true }).catch(() => {});
   } else {
+    syncStudyTimerSchedules();
     await invoke('window_set_mini_mode', { enabled: false }).catch(() => {});
     // Force full restore of the unmounted active view + sidebar
     state.isHibernated = true;
@@ -9861,6 +10070,7 @@ async function minimizeFromMiniMode() {
   closeAllDrawers();
   state.isMiniMode = false;
   state.isHibernated = true;
+  syncStudyTimerSchedules();
   stopProgressTicker();
   stopRemotePlaybackPoll();
   stopLyricsSyncTimer();
@@ -9878,6 +10088,13 @@ async function minimizeFromMiniMode() {
 const NOW_ART_EMPTY_HTML = `<span class="now-art-empty" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3.4c2.4 0 2.6 2.1 1.6 4.7C4.8 11.4 4.1 14 5.4 17c1.2 2.7 3.8 4 6.6 4s5.4-1.3 6.6-4c1.3-3 .6-5.6-.7-8.9-1-2.6-.8-4.7 1.6-4.7"/><line x1="8.7" y1="8.6" x2="8.7" y2="15.6" stroke-width="1.8"/><line x1="12" y1="6.8" x2="12" y2="17.0" stroke-width="1.8"/><line x1="15.3" y1="8.6" x2="15.3" y2="15.6" stroke-width="1.8"/></svg></span>`;
 
 function renderNowPlayingMeta() {
+  if (state.isMiniMode) {
+    renderMiniPillMeta();
+    return;
+  }
+  if (state.isHibernated) {
+    return;
+  }
   const uri = state.playback.current_track_uri;
   if (els.playerBar) {
     els.playerBar.classList.toggle('is-empty', !uri);
@@ -10665,6 +10882,14 @@ function bindEvents() {
     e.stopPropagation();
     minimizeFromMiniMode().catch(() => {});
   });
+  els.miniTimerToggle?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleStudyTimer();
+  });
+  els.miniTimerReset?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    resetStudyTimer();
+  });
   els.miniPrev?.addEventListener('click', () => {
     els.btnPrev?.click();
   });
@@ -10711,6 +10936,8 @@ function bindEvents() {
       { el: els.miniPlayPause, pad: 3 },
       { el: els.miniNext, pad: 3 },
       { el: els.miniMinimize, pad: 3 },
+      { el: els.miniTimerToggle, pad: 3 },
+      { el: els.miniTimerReset, pad: 3 },
       { el: els.miniProgressTrack, pad: 2 },
     ];
     for (const { el, pad } of guards) {
@@ -10867,6 +11094,11 @@ function bindEvents() {
     }
     const ambientToggle = document.getElementById('toggle-ambient-effects');
     if (ambientToggle) ambientToggle.checked = Boolean(state.ambientEffects);
+    const studyTimerToggle = document.getElementById('toggle-mini-study-timer');
+    if (studyTimerToggle) studyTimerToggle.checked = Boolean(state.miniStudyTimer);
+    const timerCfg = document.getElementById('mini-timer-config');
+    if (timerCfg) timerCfg.classList.toggle('hidden', !state.miniStudyTimer);
+    renderStudyTimerPresetUi();
     const liveToggle = document.getElementById('toggle-live-unfocused');
     if (liveToggle) liveToggle.checked = Boolean(state.liveWhenUnfocused);
     const idleTrimToggle = document.getElementById('toggle-idle-trim');
@@ -10900,6 +11132,41 @@ function bindEvents() {
     const enabled = Boolean(e.target.checked);
     applyVisualStyle(enabled);
     showToast(enabled ? 'Ambient lighting & projections enabled' : 'Minimal mode enabled');
+  });
+
+  document.getElementById('toggle-mini-study-timer')?.addEventListener('change', (e) => {
+    const enabled = Boolean(e.target.checked);
+    applyMiniStudyTimerMode(enabled);
+    showToast(enabled ? 'Mini Pill Study Timer enabled' : 'Mini Pill returned to music mode');
+  });
+
+  document.querySelectorAll('#mini-timer-config [data-study-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.studyPreset;
+      if (val === 'stopwatch') {
+        state.studyTimerMode = 'stopwatch';
+        localStorage.setItem('eurydice_study_timer_mode', 'stopwatch');
+      } else {
+        const mins = Math.max(1, Math.min(360, Number(val) || 25));
+        state.studyTimerMode = 'countdown';
+        state.studyTimerMins = mins;
+        localStorage.setItem('eurydice_study_timer_mode', 'countdown');
+        localStorage.setItem('eurydice_study_timer_mins', String(mins));
+      }
+      resetStudyTimer();
+      renderStudyTimerPresetUi();
+    });
+  });
+
+  document.getElementById('input-study-mins')?.addEventListener('change', (e) => {
+    const mins = Math.max(1, Math.min(360, Math.round(Number(e.target.value) || 25)));
+    e.target.value = String(mins);
+    state.studyTimerMode = 'countdown';
+    state.studyTimerMins = mins;
+    localStorage.setItem('eurydice_study_timer_mode', 'countdown');
+    localStorage.setItem('eurydice_study_timer_mins', String(mins));
+    resetStudyTimer();
+    renderStudyTimerPresetUi();
   });
 
   document.getElementById('toggle-live-unfocused')?.addEventListener('change', (e) => {

@@ -1,6 +1,6 @@
 [package]
 name = "eurydice"
-version = "0.2.2"
+version = "0.2.3"
 description = "Lightweight native Windows desktop Spotify client"
 authors = ["Eurydice"]
 edition = "2021"
@@ -28,6 +28,10 @@ dotenvy = "0.15"
 dirs = "5"
 log = "0.4"
 env_logger = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 codegen-units = 1
